@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createFileStatePersistence, type BearerTokens } from '@chrischall/mcp-utils/session';
+import { fakeResponse } from './fake-response.js';
 
 process.env.RESY_EMAIL = 'test@example.com';
 process.env.RESY_PASSWORD = 'pw';
@@ -117,19 +118,19 @@ describe('ResyClient', () => {
   it('logs in on first request then uses the token', async () => {
     const mockFetch = vi.fn()
       // login response
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: true,
         status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 'auth-xyz' }),
-      })
+      }))
       // actual request
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: true,
         status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ first_name: 'Chris' }),
-      });
+      }));
     vi.stubGlobal('fetch', mockFetch);
 
     const client = new ResyClient();
@@ -158,21 +159,21 @@ describe('ResyClient', () => {
 
   it('caches the token across calls (only logs in once)', async () => {
     const mockFetch = vi.fn()
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 'auth-xyz' }),
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ ok: 1 }),
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ ok: 2 }),
-      });
+      }));
     vi.stubGlobal('fetch', mockFetch);
 
     const client = new ResyClient();
@@ -187,11 +188,11 @@ describe('ResyClient', () => {
     process.env.RESY_EMAIL = '';
     mintTokenViaFetchproxy.mockResolvedValueOnce('fp-tk');
 
-    const mockFetch = vi.fn().mockResolvedValueOnce({
+    const mockFetch = vi.fn().mockResolvedValueOnce(fakeResponse({
       ok: true, status: 200,
       headers: new Headers({ 'content-type': 'application/json' }),
       text: async () => JSON.stringify({ ok: 1 }),
-    });
+    }));
     vi.stubGlobal('fetch', mockFetch);
 
     const client = new ResyClient();
@@ -211,13 +212,13 @@ describe('ResyClient', () => {
     // upstream/proxy could reflect credentials or tokens. They must be
     // redacted before reaching the thrown (tool-result-visible) message.
     const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJjaHJpcyJ9.c2lnbmF0dXJlLXNlZ21lbnQ';
-    const mockFetch = vi.fn().mockResolvedValueOnce({
+    const mockFetch = vi.fn().mockResolvedValueOnce(fakeResponse({
       ok: false,
       status: 419,
       statusText: 'Auth Expired',
       headers: new Headers({ 'content-type': 'application/json' }),
       text: async () => JSON.stringify({ error: `bad credentials, token ${jwt}` }),
-    });
+    }));
     vi.stubGlobal('fetch', mockFetch);
 
     const client = new ResyClient();
@@ -234,12 +235,12 @@ describe('ResyClient', () => {
 
   it('redacts a token echoed in a login response missing a token field', async () => {
     const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJjaHJpcyJ9.c2lnbmF0dXJlLXNlZ21lbnQ';
-    const mockFetch = vi.fn().mockResolvedValueOnce({
+    const mockFetch = vi.fn().mockResolvedValueOnce(fakeResponse({
       ok: true,
       status: 200,
       headers: new Headers({ 'content-type': 'application/json' }),
       text: async () => JSON.stringify({ weird: `Bearer ${jwt}` }),
-    });
+    }));
     vi.stubGlobal('fetch', mockFetch);
 
     const client = new ResyClient();
@@ -295,29 +296,29 @@ describe('ResyClient', () => {
   it('re-logs in and retries once on 401', async () => {
     const mockFetch = vi.fn()
       // first login
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 'token-old' }),
-      })
+      }))
       // first request → 401
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: false, status: 401, statusText: 'Unauthorized',
         headers: new Headers(),
         text: async () => 'unauthorized',
-      })
+      }))
       // second login
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 'token-new' }),
-      })
+      }))
       // retry succeeds
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ ok: true }),
-      });
+      }));
     vi.stubGlobal('fetch', mockFetch);
 
     const client = new ResyClient();
@@ -332,26 +333,26 @@ describe('ResyClient', () => {
 
   it('throws session-rejected if second attempt also 401', async () => {
     vi.stubGlobal('fetch', vi.fn()
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 't' }),
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: false, status: 401, statusText: 'Unauthorized',
         headers: new Headers(),
         text: async () => 'no',
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 't2' }),
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: false, status: 401, statusText: 'Unauthorized',
         headers: new Headers(),
         text: async () => 'still no',
-      })
+      }))
     );
 
     const client = new ResyClient();
@@ -364,11 +365,11 @@ describe('ResyClient', () => {
   // even when the token came from RESY_AUTH_TOKEN or the browser bridge.
   describe('the session-rejected error names the credential actually in use', () => {
     const unauthorized = () =>
-      Promise.resolve({
+      Promise.resolve(fakeResponse({
         ok: false, status: 401, statusText: 'Unauthorized',
         headers: new Headers(),
         text: async () => 'no',
-      });
+      }));
 
     it('RESY_AUTH_TOKEN', async () => {
       process.env.RESY_AUTH_TOKEN = 'direct-tk';
@@ -393,16 +394,16 @@ describe('ResyClient', () => {
   // bare "Unexpected token <" SyntaxError naming no endpoint.
   it('names the call when a 2xx body is not JSON', async () => {
     vi.stubGlobal('fetch', vi.fn()
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 't' }),
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200, statusText: 'OK',
         headers: new Headers({ 'content-type': 'text/html' }),
         text: async () => '<html><body>Please wait…</body></html>',
-      }));
+      })));
     await expect(new ResyClient().request('GET', '/2/user')).rejects.toThrow(
       /non-JSON response from GET \/2\/user/
     );
@@ -412,31 +413,31 @@ describe('ResyClient', () => {
   // expired during the backoff failed outright instead of re-minting.
   it('re-mints when the request after a 429 backoff comes back 401', async () => {
     const mockFetch = vi.fn()
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 't1' }),
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: false, status: 429, statusText: 'Too Many Requests',
         headers: new Headers(),
         text: async () => 'slow down',
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: false, status: 401, statusText: 'Unauthorized',
         headers: new Headers(),
         text: async () => 'unauthorized',
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 't2' }),
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ ok: true }),
-      });
+      }));
     vi.stubGlobal('fetch', mockFetch);
     vi.useFakeTimers();
 
@@ -449,26 +450,26 @@ describe('ResyClient', () => {
 
   it('treats 419 the same as 401', async () => {
     const mockFetch = vi.fn()
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 't' }),
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: false, status: 419, statusText: 'Authentication Timeout',
         headers: new Headers(),
         text: async () => 'session expired',
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 't2' }),
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ ok: 1 }),
-      });
+      }));
     vi.stubGlobal('fetch', mockFetch);
 
     const client = new ResyClient();
@@ -479,21 +480,21 @@ describe('ResyClient', () => {
 
   it('retries once on 429 after 2s', async () => {
     const mockFetch = vi.fn()
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 't' }),
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: false, status: 429, statusText: 'Too Many Requests',
         headers: new Headers(),
         text: async () => 'slow down',
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ ok: true }),
-      });
+      }));
     vi.stubGlobal('fetch', mockFetch);
     vi.useFakeTimers();
 
@@ -509,21 +510,21 @@ describe('ResyClient', () => {
   /** Token mint, then a 429 carrying `retryAfter`, then a 200. */
   function throttledOnce(retryAfter: string | null) {
     return vi.fn()
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 't' }),
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: false, status: 429, statusText: 'Too Many Requests',
         headers: new Headers(retryAfter === null ? {} : { 'retry-after': retryAfter }),
         text: async () => 'slow down',
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ ok: true }),
-      });
+      }));
   }
 
   // fleet-audit #1102: the 429 retry used to sleep a fixed 2s whatever Resy asked.
@@ -569,16 +570,16 @@ describe('ResyClient', () => {
 
   it('throws rate-limit error if 429 persists', async () => {
     const mockFetch = vi.fn()
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 't' }),
-      })
-      .mockResolvedValue({
+      }))
+      .mockImplementation(async () => fakeResponse({
         ok: false, status: 429, statusText: 'Too Many Requests',
         headers: new Headers(),
         text: async () => 'slow down',
-      });
+      }));
     vi.stubGlobal('fetch', mockFetch);
     vi.useFakeTimers();
 
@@ -593,26 +594,26 @@ describe('ResyClient', () => {
 
   it('treats 500 with auth-like body as auth failure', async () => {
     const mockFetch = vi.fn()
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 't' }),
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: false, status: 500, statusText: 'Server Error',
         headers: new Headers(),
         text: async () => 'invalid auth token',
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 't2' }),
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ ok: 1 }),
-      });
+      }));
     vi.stubGlobal('fetch', mockFetch);
 
     const client = new ResyClient();
@@ -626,16 +627,16 @@ describe('ResyClient', () => {
   // surfaces as an UNKNOWN outcome, like a timed-out write.
   it('does NOT replay a write on an auth-shaped 500; reports its outcome as UNKNOWN', async () => {
     const mockFetch = vi.fn()
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 't' }),
-      })
-      .mockResolvedValue({
+      }))
+      .mockImplementation(async () => fakeResponse({
         ok: false, status: 500, statusText: 'Server Error',
         headers: new Headers(),
         text: async () => 'invalid auth token',
-      });
+      }));
     vi.stubGlobal('fetch', mockFetch);
 
     const client = new ResyClient();
@@ -647,26 +648,26 @@ describe('ResyClient', () => {
 
   it('still replays a write refused with a 419 (the request was not processed)', async () => {
     const mockFetch = vi.fn()
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 't' }),
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: false, status: 419, statusText: 'Authentication Timeout',
         headers: new Headers(),
         text: async () => 'session expired',
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 't2' }),
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ resy_token: 'rr://x' }),
-      });
+      }));
     vi.stubGlobal('fetch', mockFetch);
     const data = await new ResyClient().request('POST', '/3/book', new URLSearchParams({ book_token: 'BK' }));
     expect(data).toEqual({ resy_token: 'rr://x' });
@@ -677,16 +678,16 @@ describe('ResyClient', () => {
     // different failure mode (stale booking token), not an auth failure.
     // Must surface as a generic 500 error, not trigger a re-login.
     const mockFetch = vi.fn()
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 't' }),
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: false, status: 500, statusText: 'Server Error',
         headers: new Headers(),
         text: async () => 'book_token expired',
-      });
+      }));
     vi.stubGlobal('fetch', mockFetch);
 
     const client = new ResyClient();
@@ -698,16 +699,16 @@ describe('ResyClient', () => {
 
   it('throws on 404 with status info', async () => {
     const mockFetch = vi.fn()
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ token: 't' }),
-      })
-      .mockResolvedValueOnce({
+      }))
+      .mockResolvedValueOnce(fakeResponse({
         ok: false, status: 404, statusText: 'Not Found',
         headers: new Headers(),
         text: async () => 'missing',
-      });
+      }));
     vi.stubGlobal('fetch', mockFetch);
 
     const client = new ResyClient();
@@ -725,11 +726,11 @@ describe('ResyClient', () => {
       process.env.RESY_EMAIL = '';
       process.env.RESY_PASSWORD = '';
 
-      const mockFetch = vi.fn().mockResolvedValueOnce({
+      const mockFetch = vi.fn().mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ ok: 1 }),
-      });
+      }));
       vi.stubGlobal('fetch', mockFetch);
 
       const client = new ResyClient();
@@ -748,11 +749,11 @@ describe('ResyClient', () => {
     it('prefers RESY_AUTH_TOKEN even when email+password are set', async () => {
       process.env.RESY_AUTH_TOKEN = 'direct-tk';
       // Email & password remain set, but the override wins
-      const mockFetch = vi.fn().mockResolvedValueOnce({
+      const mockFetch = vi.fn().mockResolvedValueOnce(fakeResponse({
         ok: true, status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
         text: async () => JSON.stringify({ ok: 1 }),
-      });
+      }));
       vi.stubGlobal('fetch', mockFetch);
 
       const client = new ResyClient();
@@ -778,11 +779,11 @@ describe('ResyClient', () => {
     // now lapses after a day and is lifted afresh from the browser.
     describe('a bridge-minted token is not kept forever', () => {
       const ok = () =>
-        Promise.resolve({
+        Promise.resolve(fakeResponse({
           ok: true, status: 200,
           headers: new Headers({ 'content-type': 'application/json' }),
           text: async () => JSON.stringify({ ok: true }),
-        });
+        }));
 
       it('re-mints through the bridge once a day has passed', async () => {
         process.env.RESY_EMAIL = '';
@@ -833,11 +834,11 @@ describe('ResyClient', () => {
 
       it('a password-login token is still kept until Resy refuses it', async () => {
         const mockFetch = vi.fn()
-          .mockResolvedValueOnce({
+          .mockResolvedValueOnce(fakeResponse({
             ok: true, status: 200,
             headers: new Headers({ 'content-type': 'application/json' }),
             text: async () => JSON.stringify({ token: 'pw-tk' }),
-          })
+          }))
           .mockImplementation(ok);
         vi.stubGlobal('fetch', mockFetch);
         vi.useFakeTimers({ toFake: ['Date'] });
@@ -863,17 +864,17 @@ describe('ResyClient', () => {
 
       const mockFetch = vi.fn()
         // first request → 401
-        .mockResolvedValueOnce({
+        .mockResolvedValueOnce(fakeResponse({
           ok: false, status: 401, statusText: 'Unauthorized',
           headers: new Headers(),
           text: async () => 'unauthorized',
-        })
+        }))
         // retry succeeds with new token
-        .mockResolvedValueOnce({
+        .mockResolvedValueOnce(fakeResponse({
           ok: true, status: 200,
           headers: new Headers({ 'content-type': 'application/json' }),
           text: async () => JSON.stringify({ ok: true }),
-        });
+        }));
       vi.stubGlobal('fetch', mockFetch);
 
       const client = new ResyClient();
@@ -1032,6 +1033,20 @@ describe('ResyClient — request timeout and caller cancellation', () => {
     expect((err as Error).message).toMatch(/timed out.*POST \/3\/book/);
     expect((err as Error).message).toMatch(/outcome is UNKNOWN/);
     expect((err as Error).message).toMatch(/resy_list_reservations/);
+  });
+
+  // The timer must stay armed through the BODY read, raced rather than trusted
+  // to the stream: a response whose headers arrived but whose body stalls (and
+  // ignores the abort) used to hold the tool call open indefinitely.
+  it('times out a body that stalls after the headers arrived', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new ReadableStream({ start() {} }), { status: 200 })),
+    );
+    const err = await new ResyClient({ requestTimeoutMs: 20 })
+      .request('GET', '/2/user')
+      .catch((e: Error) => e);
+    expect((err as Error).message).toMatch(/timed out.*GET \/2\/user/);
   });
 
   it("aborts the in-flight request when the MCP caller cancels the tool call", async () => {

@@ -1,29 +1,17 @@
 /**
- * `_meta.mint` hints (the mcp-host context-groups contract): which canonical
- * group a tool belongs to, what kind of ask it answers, and the everyday words
- * its name and description lack. Inert data to any other client. The shape is
- * fixed by the host's contract, so it is restated here rather than imported —
- * this server takes no dependency on mcp-host.
+ * `_meta.mint` hints (the mcp-host context-groups contract), built with
+ * `@chrischall/mcp-utils/mint`: which canonical group a tool belongs to, what
+ * kind of ask it answers, and the everyday words its name and description
+ * lack. Inert data to any other client.
  *
  * One canonical read: `resy_list_reservations` answers "what's on?" (the
  * person's upcoming tables). It carries no `subject` — a Resy session is one
  * account, so there is no listable set of subjects to publish — and no `when`,
  * because it takes no date range (only an upcoming/past scope).
  */
-const DOMAIN = 'food';
+import { mintMeta } from '@chrischall/mcp-utils/mint';
 
-type Intent = 'whats-on' | 'lookup' | 'change';
-
-export interface MintHint {
-  domain: typeof DOMAIN;
-  intent: Intent;
-  canonical?: true;
-  aliases?: string[];
-}
-
-function foodMeta(intent: Intent, extra: Omit<MintHint, 'domain' | 'intent'> = {}): { mint: MintHint } {
-  return { mint: { domain: DOMAIN, intent, ...extra } };
-}
+const foodMeta = mintMeta('food');
 
 /** A read: the profile, cards, venues, slots, favorites, notify list. */
 export const LOOKUP_META = foodMeta('lookup');

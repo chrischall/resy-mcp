@@ -11,8 +11,11 @@ import {
   normalizeTime,
   requireConfirmationWithFallback,
   toolAnnotations,
-  untrustedEnvelope,
-  UNTRUSTED_CONTENT_RULE,
+  BRIEF_MAX,
+  briefFlat,
+  briefResult,
+  escapeBriefTitle,
+  todayIso,
 } from '@chrischall/mcp-utils';
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { ResyClient } from '../client.js';
@@ -106,44 +109,42 @@ function formatReservation(
  * reservation is still listed as upcoming — the safe direction.
  */
 function upcomingBoundaryYMD(): string {
-  return new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  // `Etc/GMT+12` is UTC-12 (the IANA sign is inverted).
+  return todayIso({ timeZone: 'Etc/GMT+12' });
 }
-
-const BRIEF_MAX = 120;
 
 /**
  * One reservation as one line, `<venue> <HH:MM>, party of <n> — <ISO date | no
- * date> — <booked|past>`, at most 120 characters as a WHOLE: everything after
- * the venue name is this server's own bounded text, so the name (the one
- * third-party field) is what shortens. A name that starts with `-- ` or `\` is
- * escaped with one leading `\` BEFORE it is measured, so a venue can never pass
- * itself off as a note line (`-- none`) and the escape never pushes the line
- * past 120. The date is the venue-local `day` plus the slot time when Resy
- * gives one; "past" uses the same Anywhere-on-Earth boundary as `scope`, so
- * the two never disagree about which reservations are still ahead.
+ * date> — <booked|past>`, at most {@link BRIEF_MAX} (120) characters as a
+ * WHOLE: everything after the venue name is this server's own bounded text, so
+ * the name (the one third-party field) is what shortens — which is why this
+ * composes the line itself rather than through mcp-utils' `briefLine`, whose
+ * title is cut from the END and would drop the time and party size first. The
+ * name is flattened and escaped by the shared `briefFlat` / `escapeBriefTitle`
+ * BEFORE it is measured, so a venue can never pass itself off as a note line
+ * (`-- none`) and the escape never pushes the line past 120. The date is the
+ * venue-local `day` plus the slot time when Resy gives one; "past" uses the
+ * same Anywhere-on-Earth boundary as `scope`, so the two never disagree about
+ * which reservations are still ahead.
  */
 export function briefLine(r: ReturnType<typeof formatReservation>, today: string): string {
   const when = r.date ? (r.time ? `${r.date}T${r.time}` : r.date) : 'no date';
   const status = r.date && r.date < today ? 'past' : 'booked';
   const rest = `${r.time ? ` ${r.time}` : ''}, party of ${r.party_size} — ${when} — ${status}`;
   const room = BRIEF_MAX - rest.length;
-  const raw = r.venue_name.startsWith('-- ') || r.venue_name.startsWith('\\') ? `\\${r.venue_name}` : r.venue_name;
+  const raw = escapeBriefTitle(briefFlat(r.venue_name) ?? '(untitled)');
   const name = raw.length > room ? `${raw.slice(0, Math.max(room - 1, 0))}…` : raw;
   return `${name}${rest}`;
 }
 
-/** Who writes the brief lines' text: the one third-party field is the venue name. */
-const BRIEF_WHO_WROTE = 'Venue names are written by the restaurants on Resy.';
-
 /**
- * The brief answer: the lines inside the fleet untrusted-data envelope as
- * `data: string[]`, minified, note first — `-- none` when there is nothing.
- * Resy answers the whole reservation list in one response (no paging), so
- * there is no `-- N of M shown` / `-- more` note to carry.
+ * The brief answer (mcp-utils' `briefResult`): the lines inside the fleet
+ * untrusted-data envelope as `data: string[]`, minified, note first — `-- none`
+ * when there is nothing. Resy answers the whole reservation list in one
+ * response (no paging), so there is no `-- N of M shown` / `-- more` note.
  */
-export function briefResponse(lines: string[]): ReturnType<typeof minifiedResult> {
-  const data = lines.length > 0 ? lines : ['-- none'];
-  return minifiedResult(untrustedEnvelope(data, { note: `${BRIEF_WHO_WROTE} ${UNTRUSTED_CONTENT_RULE}` }));
+export function briefResponse(lines: string[]): ReturnType<typeof briefResult> {
+  return briefResult(lines, { whoWrote: 'Venue names are written by the restaurants on Resy.' });
 }
 
 // ─── resy_book helpers ────────────────────────────────────────────────

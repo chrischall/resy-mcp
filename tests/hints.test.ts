@@ -228,6 +228,23 @@ describe('resy_list_reservations view: brief', () => {
     for (const l of lines) expect(l.length).toBeLessThanOrEqual(120);
   });
 
+  it('flattens control characters in a venue name and escapes a bare "--"', async () => {
+    request.mockResolvedValue({
+      reservations: [
+        { resy_token: 'rr://a', venue: { id: 1 }, day: '2099-12-31', time_slot: '19:30:00', num_seats: 2 },
+        { resy_token: 'rr://b', venue: { id: 2 }, day: '2099-12-30', time_slot: '18:00:00', num_seats: 4 },
+      ],
+      venues: { '1': { name: 'Two\nLines\tBar' }, '2': { name: '--' } },
+    });
+    const h = await harness();
+    const result = await h.callTool('resy_list_reservations', { view: 'brief' });
+    await h.close();
+    expect(briefLines(result)).toEqual([
+      'Two Lines Bar 19:30, party of 2 — 2099-12-31T19:30 — booked',
+      '\\-- 18:00, party of 4 — 2099-12-30T18:00 — booked',
+    ]);
+  });
+
   it('keeps the full JSON answer by default', async () => {
     request.mockResolvedValue({
       reservations: [{ resy_token: 'rr://a', venue: { id: 1 }, day: '2099-12-31', time_slot: '19:30:00', num_seats: 2 }],

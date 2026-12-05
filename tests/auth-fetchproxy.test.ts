@@ -353,7 +353,7 @@ describe('mintTokenViaFetchproxy', () => {
       expect(transport.fetchTimeoutMs).toBeGreaterThan(capture.timeoutMs!);
     });
 
-    it('falls back to the default for junk or an unexpanded placeholder', async () => {
+    it('treats junk or an unexpanded placeholder as unset', async () => {
       for (const junk of ['${RESY_CAPTURE_TIMEOUT}', 'soon', '-5', '']) {
         const { capture } = await optsFor({ RESY_CAPTURE_TIMEOUT: junk });
         expect(capture.timeoutMs, `for ${JSON.stringify(junk)}`).toBe(30_000);
@@ -373,14 +373,16 @@ describe('mintTokenViaFetchproxy', () => {
    * and the child would be listening somewhere else.
    */
   describe('the bridge port', () => {
-    it('defaults to the shared fleet concentrator port', async () => {
+    it('leaves the port to @fetchproxy/server when RESY_WS_PORT is unset', async () => {
       delete process.env.RESY_WS_PORT;
       mockPostJson.mockResolvedValue({ token: 'tok' });
       await mintTokenViaFetchproxy();
       const opts = mockConstructor.mock.calls[0][0] as { port?: number };
       // ONE port for the whole fleet — the ContextMint Bridge extension dials it and
-      // servers peer-elect on it. A "unique" per-MCP default would be a bug.
-      expect(opts.port).toBe(37_149);
+      // servers peer-elect on it. Passing 37149 explicitly would outrank the
+      // fleet-wide FETCHPROXY_WS_PORT override, so the default is left unset and
+      // @fetchproxy/server applies `FETCHPROXY_WS_PORT ?? 37149`.
+      expect(opts.port).toBeUndefined();
     });
 
     it('binds RESY_WS_PORT when the host sets one', async () => {
@@ -391,7 +393,7 @@ describe('mintTokenViaFetchproxy', () => {
       expect(opts.port).toBe(41_999);
     });
 
-    it('falls back to the default for junk or an unexpanded placeholder', async () => {
+    it('treats junk or an unexpanded placeholder as unset', async () => {
       // `${RESY_WS_PORT}` reaching the child unsubstituted is the exact shape
       // that used to hand `NaN` to the server across the fleet.
       for (const junk of ['${RESY_WS_PORT}', 'not-a-port', '0', '70000', '']) {
@@ -402,7 +404,7 @@ describe('mintTokenViaFetchproxy', () => {
         const mod = await import('../src/auth-fetchproxy.js');
         await mod.mintTokenViaFetchproxy();
         const opts = mockConstructor.mock.calls[0][0] as { port?: number };
-        expect(opts.port, `for ${JSON.stringify(junk)}`).toBe(37_149);
+        expect(opts.port, `for ${JSON.stringify(junk)}`).toBeUndefined();
       }
       delete process.env.RESY_WS_PORT;
     });

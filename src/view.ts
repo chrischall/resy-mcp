@@ -1,4 +1,4 @@
-import { minifiedResult, resolveView, stripMediaUrls, viewParam, type View } from '@chrischall/mcp-utils';
+import { createViewKit, stripMediaUrls } from '@chrischall/mcp-utils';
 
 /**
  * The rungs this server honours (`@chrischall/mcp-utils`' `view` vocabulary;
@@ -27,8 +27,10 @@ const NOTE =
   'No field projection: this server has no verified record of which Resy fields matter, and inventing ' +
   'one would risk dropping a field a caller needs.';
 
+const kit = createViewKit(RESY_VIEWS, { note: NOTE, label: 'resy-mcp' });
+
 /** The `view` parameter every read tool in this server takes. */
-export const viewArg = (): ReturnType<typeof viewParam> => viewParam(RESY_VIEWS, { note: NOTE });
+export const viewArg = (): ReturnType<typeof kit.viewArg> => kit.viewArg();
 
 /**
  * `profile_image_url` is named explicitly, and that is what makes its removal
@@ -59,7 +61,6 @@ const DROP = ['profile_image_url'] as const;
  * Only ever called from a READ tool. A write's response is a receipt — an id,
  * a status — with nothing to strip and everything to keep.
  */
-export function viewResponse(view: string | undefined, data: unknown): ReturnType<typeof minifiedResult> {
-  const rung: View = resolveView(view, RESY_VIEWS);
-  return minifiedResult(rung === 'compact' ? stripMediaUrls(data, { drop: DROP }) : data);
+export function viewResponse(view: string | undefined, data: unknown): ReturnType<typeof kit.viewResponse> {
+  return kit.viewResponse(view, data, (d) => stripMediaUrls(d, { drop: DROP }));
 }
