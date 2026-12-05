@@ -17,13 +17,13 @@ Why Pattern B (one bootstrap call, then direct fetch) instead of Pattern A (ever
 ## Commands
 
 ```bash
-npm run build          # tsc → dist/ + esbuild bundle → dist/bundle.js
-npm test               # vitest, mocked fetch, no network
+npm run build          # tsc → dist/ + mcp-utils-bundle → dist/bundle.js
+npm test               # typecheck (src + tests) + vitest, mocked fetch, no network
 npm run test:watch     # watch mode
-npm run test:coverage  # v8 coverage (text + html, no thresholds)
+npm run test:coverage  # typecheck + v8 coverage with the ratchet thresholds (CI runs this)
 npm run smoke          # live read-only probe of /2/user, /3/user/reservations,
                        #   /3/user/favorites, /3/notify — needs real .env
-npx tsc --noEmit       # typecheck only
+npm run typecheck      # tsc -p tsconfig.test.json (mcp-utils test preset)
 ```
 
 Run locally (requires built bundle and a populated `.env`):
@@ -72,8 +72,8 @@ src/
     notify.ts           # resy_list_notify, resy_add_notify, resy_remove_notify
     favorites.ts        # resy_list_favorites, resy_add_favorite, resy_remove_favorite
 
-tests/                  # 1:1 mirror of src/, plus tests/helpers.ts in-memory
-                        #   MCP test harness. All tests mock ResyClient.request.
+tests/                  # 1:1 mirror of src/, plus the mcp-utils test-kit contract
+                        #   tests. Tool tests mock ResyClient.request.
 scripts/smoke.ts        # live probe runner (read-only)
 ```
 
@@ -97,8 +97,9 @@ RESY_CAPTURE_TIMEOUT=<secs>   # Seconds to wait for the page to make an API
                               #   Defaults to 30. The transport deadline is
                               #   derived from this, never left at the library
                               #   default — see auth-fetchproxy.ts.
-RESY_WS_PORT=<port>           # fetchproxy bridge port. Defaults to 37149, the
-                              #   port the WHOLE fleet shares (the ContextMint Bridge
+RESY_WS_PORT=<port>           # fetchproxy bridge port. Unset leaves it to
+                              #   @fetchproxy/server (FETCHPROXY_WS_PORT, else
+                              #   37149) — the port the WHOLE fleet shares (the ContextMint Bridge
                               #   extension dials it). Override for local dev,
                               #   test isolation, or a hosted bridged
                               #   registration — this is the variable mcp-host
@@ -119,12 +120,14 @@ RESY_API_KEY_FILE=<path>      # Override the api-key cache path. Defaults to
 
 ## Testing
 
-Tests live in `tests/` and mirror `src/` 1:1. Run with `npm test`. `tests/helpers.ts` provides an in-memory MCP harness for invoking registered tools without spawning a transport. `vitest.config.ts` enables v8 coverage (text + html) and enforces a RATCHET
+Tests live in `tests/` and mirror `src/` 1:1. Run with `npm test`. Tool tests use `createTestHarness` from `@chrischall/mcp-utils/test` (an in-memory MCP harness, no transport); `tests/served.ts` lists the served tools in-process for the contract tests (annotations, `_meta.mint`, packaging — all on the mcp-utils test kit), and `tests/server-boot.test.ts` boots the built `dist/index.js` and `dist/bundle.js` (building first if `dist/` is missing). `vitest.config.ts` (`defineFleetConfig`) enables v8 coverage (text + html) and enforces a RATCHET
 floor — thresholds set just under the current numbers rather than the fleet's
 100%, because several tool handlers have untested paths. Raise them as coverage
-improves; do not lower them. `tests/_setup.ts` forces the token cache off, pins
-its path into a temp dir, and fails the suite if anything reached the real
-`~/.resy-mcp`.
+improves; do not lower them. `tests/_setup.ts` (`isolateStateDir` +
+`installHomeLeakGuard`) forces the token cache off, pins its paths into a temp
+dir, and fails the suite if anything reached the real `~/.resy-mcp`. Fetch
+fixtures must be real `Response`s (`tests/fake-response.ts`): the client reads
+bodies through `fetchBounded`, which streams `res.body`.
 
 Write a failing test before implementation. Keep tool tests in `tests/tools/<name>.test.ts` and mock `ResyClient.request`.
 
@@ -166,34 +169,9 @@ docs/submissions/   # Manual-submission copy for mcpservers.org + clau.de
 
 When release-please cuts a release, the `publish` job in `.github/workflows/release-please.yml` runs the `chrischall/workflows/.github/actions/mcp-publish` composite action, fanning out to: npm (with provenance), GitHub Releases (`.skill` + `.mcpb` artifacts), `modelcontextprotocol/registry` (OIDC), and ClawHub (only if `CLAWHUB_TOKEN` is set). PulseMCP auto-ingests from the MCP Registry weekly. Two registries need a one-time manual browser submission: `mcpservers.org/submit` and `clau.de/plugin-directory-submission` — see `docs/submissions/README.md`.
 
-## Publishing constraints
+## Publishing and versioning
 
-The MCP Registry's [server.schema.json](https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json) caps `server.json`'s `description` at **100 characters**. Values over that fail `mcp-publisher publish` with HTTP 422 (`validation failed: expected length <= 100, location: body.description`). The other description fields (`manifest.json`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`) have no published length constraint and can stay longer.
-
-**That cap is on the TOP-LEVEL `description` only** — the 422 names `body.description`, and it is the server's one-line summary. A per-variable description under `packages[].environmentVariables[]` resolves to the schema's `Input.description`, which declares no `maxLength`: the registry currently serves published ones over 300 characters. Do not shorten a variable's help text to satisfy this rule — that trades real documentation for a constraint that does not apply to it.
-
-Sanity-check before committing a description change:
-
-```bash
-jq -r '.description | length' server.json
-```
-
-## Versioning
-
-Version appears in EIGHT places — all must match:
-
-1. `package.json` → `"version"`
-2. `package-lock.json` → `npm install --package-lock-only` after changing package.json (or `npm version` does it automatically)
-3. `src/index.ts` → `McpServer` constructor `version` field
-4. `src/auth-fetchproxy.ts` → `PACKAGE_VERSION` constant (sent to fetchproxy as bridge identity)
-5. `manifest.json` → `"version"`
-6. `server.json` → `"version"` and `packages[].version` (two entries)
-7. `.claude-plugin/plugin.json` → `"version"`
-8. `.claude-plugin/marketplace.json` → `metadata.version` and `plugins[].version`
-
-### Important
-
-Do NOT manually bump versions or create tags unless the user explicitly asks. Versioning is handled by **release-please** (`.github/workflows/release-please.yml`). `release-please-config.json` registers all of the files above as `extra-files`, so a single release PR bumps them in lockstep.
+`server.json`'s 100-character description cap, the version-bearing files, and "release-please owns versions — never hand-bump or tag" are fleet rules: see `docs/fleet-conventions.md` in [`chrischall/workflows`](https://github.com/chrischall/workflows). `tests/packaging.test.ts` (`checkPackaging` / `checkReleaseFiles`) enforces them here. The `.mcpb` is packed from the `mcp-publish` allowlist (manifest.json, package.json, dist/bundle.js, LICENSE) — there is no `.mcpbignore`.
 
 ### Release workflow
 
@@ -214,10 +192,10 @@ write-verification, transport archetypes, testing traps) live in
 ## Gotchas
 
 - **ESM + NodeNext**: imports must use `.js` extensions even for `.ts` source files (e.g. `import { ResyClient } from './client.js'`).
-- **Bundle vs tsc output**: `dist/bundle.js` is the entry point everywhere (bin, manifest, .mcp.json). It is produced by `npm run bundle` (esbuild) — `tsc` alone is not enough. `npm run build` does both.
+- **Bundle vs tsc output**: `dist/bundle.js` is the entry point everywhere (bin, manifest, .mcp.json). It is produced by `npm run bundle` (`mcp-utils-bundle --no-zod-alias`) — `tsc` alone is not enough. `npm run build` does both. `--no-zod-alias` is deliberate: the default `zod/v4` alias pulls a second, CommonJS copy of zod into the bundle (1.9 MB → 2.95 MB) for no behaviour change.
 - **stdio transport**: the server logs warnings/banners to **stderr** only — stdout is reserved for JSON-RPC. `dotenv` is loaded with `quiet: true` so it doesn't print to stdout either.
 - **Bridge tokens lapse after a day**: a token minted through fetchproxy is stored with a 24h `expiresAt` (`BRIDGE_TOKEN_TTL_MS`), so a resy.com sign-out or account switch in the browser is picked up by the next day's re-mint instead of never. Password-login and `RESY_AUTH_TOKEN` tokens are kept until Resy refuses them. The cache binding for bridge tokens is versioned (`fetchproxy:ttl` in `src/token-cache.ts`), so a forever-stamped bridge token cached by an older release is discarded on upgrade rather than restored as written; bump that binding again if the stored token's meaning ever changes. Trade-off: a host with no browser at all keeps access for at most a day after the last bridge mint — such hosts should use `RESY_EMAIL`/`RESY_PASSWORD` or `RESY_AUTH_TOKEN`. The account identity is not stored with the token; instead the `resy_book` and `resy_cancel` previews show `account` (the `em_address` from `/2/user`), and in `resy_cancel` that label is best-effort — a failed `/2/user` read omits it instead of failing the cancel.
-- **Auth retry is narrow**: only `401`, `419`, or a `500` matching `\b(unauthorized|auth[_\s-]?token|authentication)\b` triggers a token refresh. A `500` mentioning `book_token expired` is a different failure and is *not* retried. The auth-shaped `500` replay is GET-only: on a write (e.g. `POST /3/book`) a 500 is ambiguous — Resy may have acted — so it throws an outcome-UNKNOWN `ResyApiError` with no re-mint or replay. A CDN/WAF refusal page (any status, 401 included — `detectEdgeBlock` on the body + headers, checked in `timedFetch` while the body is still readable) throws `EdgeBlockedError` before any of that: no re-mint, no replay, and the healthcheck reports `edge_blocked`.
+- **Auth retry is narrow**: only `401`, `419`, or a `500` matching `\b(unauthorized|auth[_\s-]?token|authentication)\b` triggers a token refresh. A `500` mentioning `book_token expired` is a different failure and is *not* retried. The auth-shaped `500` replay is GET-only: on a write (e.g. `POST /3/book`) a 500 is ambiguous — Resy may have acted — so it throws an outcome-UNKNOWN `ResyApiError` with no re-mint or replay. A CDN/WAF refusal page (any status, 401 included — `detectEdgeBlock` on the body + headers, checked in `timedFetch` via `assertNotEdgeBlocked` while the body is still readable) throws `EdgeBlockedError` before any of that: no re-mint, no replay, and the healthcheck reports `edge_blocked`.
 - **Auth retry re-runs path selection.** On a 401 (or a 419 / auth-shaped 500, which `request()` re-wraps as a 401), `TokenManager.withAuth` clears the token and replays through its single-flight refresh, which re-invokes the same three-path selector — so if the original token came from fetchproxy, the retry mints a fresh one via fetchproxy too, and a burst of 401s mints once. The selector doesn't pin to whichever path won the first time; an env-var change between calls would be picked up at retry time.
 - **429 retry**: a single retry after Resy's `Retry-After` (delta-seconds; 2s when absent or unparseable, capped at 30s), then surface the error. The retry runs through `TokenManager.withAuth` like the first attempt, so a 401 on it still re-mints once.
 - **Request timeout**: every api.resy.com round trip runs under a 30s per-attempt `AbortSignal.timeout`, combined with the MCP caller's cancellation (ambient via mcp-utils). A timed-out or cancelled non-GET reports its outcome as UNKNOWN; `resy_book` booking calls also refuse when a reservation already exists at that venue/date (`allow_duplicate` overrides), so a retry after a lost response can't double-book.

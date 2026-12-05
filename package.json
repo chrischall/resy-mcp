@@ -40,7 +40,8 @@
     "test:watch": "vitest",
     "test:coverage": "npm run typecheck && vitest run --coverage",
     "smoke": "tsx scripts/smoke.ts",
-    "typecheck": "tsc -p tsconfig.test.json"
+    "typecheck": "tsc -p tsconfig.test.json",
+    "skills:check": "mcp-utils-skill-sections --check"
   },
   "dependencies": {
     "@chrischall/mcp-utils": "^3.13.0",
