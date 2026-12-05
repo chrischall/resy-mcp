@@ -191,6 +191,21 @@ describe('stored-record shape guard', () => {
   });
 });
 
+describe('on-disk compatibility', () => {
+  // The password binding is now built by mcp-utils' credentialBinding. It must
+  // hash the same input this file joined by hand before (login case-folded,
+  // password verbatim), or every existing cache would be discarded on upgrade.
+  it('loads a token cached under the pre-credentialBinding password binding', () => {
+    const legacy = createFileStatePersistence<BearerTokens>({
+      filePath: cacheFile(dir),
+      boundTo: ['password', 'diner@example.com', 'pw1'].join('\u0000'),
+      validate: (raw) => raw as BearerTokens,
+    });
+    legacy.save(token());
+    expect(createTokenCache(pw({ RESY_EMAIL: '  Diner@Example.com ' }))!.load()).toEqual(token());
+  });
+});
+
 describe('reportCacheWriteFailure', () => {
   it.each([
     ['an Error', new Error('EROFS'), 'EROFS'],

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import type { ResyClient } from '../../src/client.js';
 import { registerUserTools } from '../../src/tools/user.js';
-import { createTestHarness } from '../helpers.js';
+import { createTestHarness } from '@chrischall/mcp-utils/test';
 
 const mockRequest = vi.fn();
 const mockClient = { request: mockRequest } as unknown as ResyClient;

@@ -13,6 +13,7 @@ Resy reservation management as an MCP server for Claude — search restaurants, 
 | Tool | Purpose |
 | --- | --- |
 | `resy_get_profile` | Current user profile (name, email, booking count) |
+| `resy_list_payment_methods` | Saved payment cards (id, brand, last four) for `resy_book` |
 | `resy_search_venues` | Search venues with availability for a date + party size |
 | `resy_find_slots` | List bookable slots at a venue |
 | `resy_get_venue` | Full venue details |
@@ -23,6 +24,7 @@ Resy reservation management as an MCP server for Claude — search restaurants, 
 | `resy_add_favorite` / `resy_remove_favorite` | Manage favorites |
 | `resy_list_notify` | Priority Notify subscriptions |
 | `resy_add_notify` / `resy_remove_notify` | Manage Priority Notify |
+| `resy_healthcheck` | Which auth path is configured, plus one authenticated probe |
 
 ## Acknowledgement of Terms
 
@@ -89,7 +91,7 @@ Every variable is optional.
 | `RESY_API_KEY` | captured | Pins the web-app api key, beating the key captured from your tab and the built-in default. Rotation is handled without it. |
 | `RESY_API_KEY_FILE` | `$MCP_DATA_DIR/.resy-mcp/api-key.json` | Api-key cache path (stores the bare key only). |
 | `RESY_CAPTURE_TIMEOUT` | `30` | Seconds to wait for your tab to make an API call the bridge can read the token from. |
-| `RESY_WS_PORT` | `37149` | Bridge concentrator port. Every fetchproxy MCP on one machine shares it, so move it for all of them or none (local dev, tests, or a hosted registration's bridge port). |
+| `RESY_WS_PORT` | unset (`FETCHPROXY_WS_PORT`, else `37149`) | Bridge concentrator port. Every fetchproxy MCP on one machine shares it, so move it for all of them or none (local dev, tests, or a hosted registration's bridge port). |
 
 ## Confirmations
 

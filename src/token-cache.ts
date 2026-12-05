@@ -1,6 +1,8 @@
 import {
   createFileStatePersistence,
+  credentialBinding,
   isBearerTokens,
+  reportCacheWriteFailure as cacheWriteReporter,
   resolveStateFile,
   type BearerTokens,
   type SyncStatePersistence,
@@ -51,11 +53,14 @@ const FETCHPROXY_BINDING = 'fetchproxy:ttl';
  */
 function bindingFor(env: NodeJS.ProcessEnv): string | null {
   if (readEnvVar('RESY_AUTH_TOKEN', { env }) !== undefined) return null;
-  const email = readEnvVar('RESY_EMAIL', { env });
-  const password = readEnvVar('RESY_PASSWORD', { env });
-  if (email !== undefined && password !== undefined) {
-    return ['password', email.trim().toLowerCase(), password].join('\u0000');
-  }
+  // NUL-joined, login case-folded, password verbatim — the same digest input
+  // this file built by hand before, so existing caches stay valid.
+  const password = credentialBinding(
+    'password',
+    readEnvVar('RESY_EMAIL', { env }),
+    readEnvVar('RESY_PASSWORD', { env }),
+  );
+  if (password !== null) return password;
   if (!parseBoolEnv('RESY_DISABLE_FETCHPROXY', { env })) return FETCHPROXY_BINDING;
   return null;
 }
@@ -89,14 +94,10 @@ export function createTokenCache(
  * Report a cache write that failed. Not fatal: the token is re-mintable from
  * whatever path minted it, so a lost write costs the next start a mint rather
  * than access. Worth saying, though — a read-only data dir otherwise looks
- * exactly like a server that never caches.
- *
- * stderr only; stdout is the JSON-RPC channel.
+ * exactly like a server that never caches. stderr only (mcp-utils' reporter);
+ * stdout is the JSON-RPC channel.
  */
-export function reportCacheWriteFailure(err: unknown): void {
-  const detail = err instanceof Error ? err.message : String(err);
-  console.error(
-    `[resy-mcp] could not cache the auth token (${detail}); continuing without the ` +
-      'cache — every restart will mint a new token until this is fixed.',
-  );
-}
+export const reportCacheWriteFailure = cacheWriteReporter('resy-mcp', {
+  what: 'the auth token',
+  consequence: 'mint a new token',
+});

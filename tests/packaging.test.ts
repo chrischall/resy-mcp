@@ -1,30 +1,29 @@
-// Invariant: .claude-plugin/plugin.json declares the MCP config under
-// `mcpServers` — the key Claude Code reads. An `mcp` key is silently
-// ignored at load time (`claude plugin validate` flags it as an unknown
-// field); it only appeared to work here because ./.mcp.json is also the
-// default location. Copies of the pattern with a non-default path broke
-// plugin installs elsewhere in the fleet.
 import { describe, it, expect } from 'vitest';
-import { existsSync, readFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { checkManifestRoster, checkPackaging, checkReleaseFiles } from '@chrischall/mcp-utils/test';
+import { servedTools } from './served.js';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const plugin = JSON.parse(
-  readFileSync(join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8'),
-) as Record<string, unknown>;
+/**
+ * Publish-time invariants that otherwise only fail once a tag exists (mcp-utils'
+ * test kit): plugin.json declares `mcpServers` (never the ignored `mcp` key) at
+ * a file that exists, `.mcp.json` launches the published package with npx
+ * (a git-source plugin install never builds dist/), server.json's description
+ * fits the registry's 100 chars, manifest.json is on the current schema, every
+ * version-bearing file is registered with release-please, and manifest.json /
+ * README.md name exactly the served tools.
+ */
+const root = join(import.meta.dirname, '..');
 
-describe('plugin.json packaging', () => {
-  it('declares the MCP config under mcpServers', () => {
-    expect(plugin.mcpServers).toBe('./.mcp.json');
+describe('packaging', () => {
+  it('package.json, plugin.json, .mcp.json, server.json and manifest.json are publishable', () => {
+    expect(checkPackaging({ root })).toEqual([]);
   });
 
-  it('has no `mcp` key (Claude Code ignores it)', () => {
-    expect(plugin).not.toHaveProperty('mcp');
+  it('every version-bearing file is registered with release-please', () => {
+    expect(checkReleaseFiles({ root })).toEqual([]);
   });
 
-  it('points mcpServers at a file that exists', () => {
-    expect(typeof plugin.mcpServers).toBe('string');
-    expect(existsSync(join(ROOT, plugin.mcpServers as string))).toBe(true);
+  it('manifest.json tools[] and the README name exactly the served tools', async () => {
+    expect(checkManifestRoster({ root, registered: await servedTools(), readme: true })).toEqual([]);
   });
 });

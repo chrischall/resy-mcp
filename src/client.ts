@@ -3,14 +3,15 @@ import { createTokenCache, reportCacheWriteFailure } from './token-cache.js';
 import { resolveApiKey } from './api-key.js';
 import { fileURLToPath } from 'url';
 import {
-  detectEdgeBlock,
-  EdgeBlockedError,
+  assertNotEdgeBlocked,
+  currentCallSignal,
+  fetchBounded,
   readEnvVar,
   loadDotenvSafely,
   parseBoolEnv,
   parseRetryAfterMs,
+  RequestTimeoutError,
   truncateErrorMessage,
-  withAmbientCancellation,
 } from '@chrischall/mcp-utils';
 import { TokenManager } from '@chrischall/mcp-utils/session';
 import { mintTokenViaFetchproxy } from './auth-fetchproxy.js';
@@ -177,16 +178,20 @@ export class ResyClient {
     url: string,
     init: RequestInit
   ): Promise<{ res: Response; text: string }> {
-    const timeout = AbortSignal.timeout(this.requestTimeoutMs);
-    const signal = withAmbientCancellation(timeout) ?? timeout;
     let res: Response;
     let text: string;
     try {
-      res = await fetch(url, { ...init, signal });
-      text = await res.text();
+      // fetchBounded keeps the timer armed through the body read (raced, so a
+      // stalled body cannot hold the call open) and folds in the ambient
+      // tool-call cancellation.
+      ({ res, body: text } = await fetchBounded(url, init, {
+        timeoutMs: this.requestTimeoutMs,
+        service: 'Resy',
+      }));
     } catch (err) {
-      if (!signal.aborted) throw err;
-      const what = timeout.aborted
+      const timedOut = err instanceof RequestTimeoutError;
+      if (!timedOut && !currentCallSignal()?.aborted) throw err;
+      const what = timedOut
         ? `Resy request timed out after ${Math.round(this.requestTimeoutMs / 1000)}s for ${method} ${path}`
         : `Resy request cancelled by the caller for ${method} ${path}`;
       const unknown =
@@ -204,8 +209,7 @@ export class ResyClient {
     // read as a rejected credential. Throwing propagates through withAuth
     // untouched — no refresh, no replay.
     if (!res.ok) {
-      const edge = detectEdgeBlock({ body: text, headers: res.headers, status: res.status });
-      if (edge) throw new EdgeBlockedError(res.status, edge.vendor, { service: 'Resy', method, path });
+      assertNotEdgeBlocked({ body: text, headers: res.headers, status: res.status }, { service: 'Resy', method, path });
     }
     return { res, text };
   }

@@ -54,7 +54,8 @@ const PACKAGE_NAME = 'resy-mcp';
 const PACKAGE_VERSION = '1.4.1'; // x-release-please-version
 
 /**
- * The fetchproxy concentrator port.
+ * The fetchproxy concentrator port override, or `undefined` to leave the port
+ * to `@fetchproxy/server` (`FETCHPROXY_WS_PORT ?? 37149`).
  *
  * ONE port for the whole fleet: the ContextMint Bridge extension dials it and the
  * servers host/peer-elect on it, so a "unique" per-MCP default would simply not
@@ -65,13 +66,14 @@ const PACKAGE_VERSION = '1.4.1'; // x-release-please-version
  * something nothing consumed: the host would believe it had placed the bridge
  * while the child listened elsewhere.
  *
+ * No fallback number: passing 37149 explicitly outranks the fleet-wide
+ * `FETCHPROXY_WS_PORT` override, which an unset `port` leaves working.
  * `readPortEnv` (not `Number(...)`) because the value arrives from a host
- * template: an unsubstituted `${RESY_WS_PORT}` or any junk falls back to the
- * default instead of handing `NaN` to the server.
+ * template: an unsubstituted `${RESY_WS_PORT}` or any junk reads as unset
+ * instead of handing `NaN` to the server.
  */
-const DEFAULT_WS_PORT = 37_149;
-export function getWsPort(): number {
-  return readPortEnv('RESY_WS_PORT', DEFAULT_WS_PORT);
+export function getWsPort(): number | undefined {
+  return readPortEnv('RESY_WS_PORT');
 }
 
 /**

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createTestHarness, parseToolResult } from '@chrischall/mcp-utils/test';
+import { fakeResponse } from './fake-response.js';
 
 /**
  * A CDN/WAF block is not a rejected credential (chrischall/mcp-host#1015).
@@ -32,7 +33,7 @@ const CLOUDFRONT_BLOCK =
   'Request ID: AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefghijklmnopqr==</PRE><ADDRESS></ADDRESS></BODY></HTML>';
 
 function blocked(): Response {
-  return {
+  return fakeResponse({
     ok: false,
     status: 403,
     statusText: 'Forbidden',
@@ -42,7 +43,7 @@ function blocked(): Response {
       server: 'CloudFront',
     }),
     text: async () => CLOUDFRONT_BLOCK,
-  } as unknown as Response;
+  });
 }
 
 interface Result {
@@ -78,7 +79,7 @@ describe('a CloudFront block reads as edge_blocked, not a rejected credential', 
   });
 
   it('on the /2/user probe', async () => {
-    fetchMock.mockResolvedValue(blocked());
+    fetchMock.mockImplementation(async () => blocked());
 
     const r = await healthcheck(new ResyClient());
 
@@ -91,7 +92,7 @@ describe('a CloudFront block reads as edge_blocked, not a rejected credential', 
     delete process.env.RESY_AUTH_TOKEN;
     process.env.RESY_EMAIL = 'test@example.com';
     process.env.RESY_PASSWORD = 'pw';
-    fetchMock.mockResolvedValue(blocked());
+    fetchMock.mockImplementation(async () => blocked());
 
     const r = await healthcheck(new ResyClient());
 
@@ -101,13 +102,13 @@ describe('a CloudFront block reads as edge_blocked, not a rejected credential', 
   });
 
   it('control: a 419 from Resy is still a rejected credential', async () => {
-    fetchMock.mockResolvedValue({
+    fetchMock.mockImplementation(async () => fakeResponse({
       ok: false,
       status: 419,
       statusText: 'Unauthorized',
       headers: new Headers({ 'content-type': 'application/json' }),
       text: async () => JSON.stringify({ message: 'Unauthorized' }),
-    } as unknown as Response);
+    }));
 
     const r = await healthcheck(new ResyClient());
 
@@ -115,7 +116,7 @@ describe('a CloudFront block reads as edge_blocked, not a rejected credential', 
   });
 
   it('a blocked request throws EdgeBlockedError naming the vendor, never the whole page', async () => {
-    fetchMock.mockResolvedValue(blocked());
+    fetchMock.mockImplementation(async () => blocked());
 
     const err = await new ResyClient().request('GET', '/2/user').catch((e: unknown) => e);
 
@@ -141,22 +142,22 @@ describe('a 401 block page never spends a re-mint (chrischall/mcp-host#1015)', (
 
   // Body-only: no x-cache / server / cf-mitigated header says "CloudFront".
   function blocked401(): Response {
-    return {
+    return fakeResponse({
       ok: false,
       status: 401,
       statusText: 'Unauthorized',
       headers: new Headers({ 'content-type': 'text/html' }),
       text: async () => CLOUDFRONT_BLOCK,
-    } as unknown as Response;
+    });
   }
   const login = (): Response =>
-    ({
+    fakeResponse({
       ok: true,
       status: 200,
       statusText: 'OK',
       headers: new Headers({ 'content-type': 'application/json' }),
       text: async () => JSON.stringify({ token: 'minted' }),
-    }) as unknown as Response;
+    });
   const logins = (): number =>
     fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/3/auth/password')).length;
 
@@ -208,13 +209,13 @@ describe('a 401 block page never spends a re-mint (chrischall/mcp-host#1015)', (
         if (String(url).endsWith('/3/auth/password')) return login();
         api += 1;
         return api === 1
-          ? ({
+          ? (fakeResponse({
               ok: false,
               status: 429,
               statusText: 'Too Many Requests',
               headers: new Headers({ 'retry-after': '1' }),
               text: async () => '',
-            } as unknown as Response)
+            }))
           : blocked401();
       });
 
@@ -242,13 +243,13 @@ describe('a 401 block page never spends a re-mint (chrischall/mcp-host#1015)', (
     fetchMock.mockImplementation(async (url: string) =>
       String(url).endsWith('/3/auth/password')
         ? login()
-        : ({
+        : (fakeResponse({
             ok: false,
             status: 401,
             statusText: 'Unauthorized',
             headers: new Headers({ 'content-type': 'application/json' }),
             text: async () => JSON.stringify({ message: 'Unauthorized' }),
-          } as unknown as Response)
+          }))
     );
 
     const r = await healthcheck(new ResyClient());
