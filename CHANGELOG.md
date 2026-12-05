@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.4.2](https://github.com/chrischall/resy-mcp/compare/v1.4.1...v1.4.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* adopt mcp-utils 3.13 shared kit (brief view, mint hints, bridge port) ([#316](https://github.com/chrischall/resy-mcp/issues/316)) ([3ba5820](https://github.com/chrischall/resy-mcp/commit/3ba58203a3e7b283817c67ebbe8f4a7cb57dc122))
+* **deps:** bump @chrischall/mcp-utils from 3.3.2 to 3.4.1 in the production-dependencies group ([#307](https://github.com/chrischall/resy-mcp/issues/307)) ([8041ecf](https://github.com/chrischall/resy-mcp/commit/8041ecfd07da0da026d0a629e640d4be91df3f89))
+* **deps:** bump @chrischall/mcp-utils from 3.8.1 to 3.9.0 in the production-dependencies group ([#311](https://github.com/chrischall/resy-mcp/issues/311)) ([2ba33d2](https://github.com/chrischall/resy-mcp/commit/2ba33d2bbedb6e77a8ab4c2dc6070917405f5dd5))
+* **deps:** bump the production-dependencies group with 3 updates ([#309](https://github.com/chrischall/resy-mcp/issues/309)) ([5a31c2f](https://github.com/chrischall/resy-mcp/commit/5a31c2f20d447f30abdfe5ccec2336c2bc4e0d51))
+
 ## [1.4.1](https://github.com/chrischall/resy-mcp/compare/v1.4.0...v1.4.1) (2026-11-04)
 
 
