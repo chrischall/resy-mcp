@@ -1,132 +1,71 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { createTestHarness, expectMintHintContract, mintHintReport } from '@chrischall/mcp-utils/test';
 import type { ResyClient } from '../src/client.js';
-import { registerHealthcheckTools } from '../src/tools/healthcheck.js';
-import { registerUserTools } from '../src/tools/user.js';
-import { registerVenueTools } from '../src/tools/venues.js';
-import { registerReservationTools } from '../src/tools/reservations.js';
-import { registerFavoriteTools } from '../src/tools/favorites.js';
-import { registerNotifyTools } from '../src/tools/notify.js';
-import { createTestHarness } from './helpers.js';
+import { registerAll, servedTools } from './served.js';
 
 /**
  * Context-group hints (`_meta.mint`, the mcp-host context-groups contract),
- * asserted against the SERVED tool list — what a host actually reads.
+ * asserted against the SERVED tool list — what a host actually reads. The
+ * contract rules come from mcp-utils' test kit; the intent table below is this
+ * server's own decision.
  */
-type Listed = {
-  name: string;
-  annotations?: { readOnlyHint?: boolean };
-  inputSchema: { properties?: Record<string, { enum?: unknown[] }> };
-  _meta?: { mint?: Record<string, any> };
-};
 
-const DOMAINS = ['school', 'home', 'work', 'family', 'health', 'money', 'travel', 'food'];
-const INTENTS = ['whats-new', 'whats-due', 'whats-on', 'lookup', 'turn-on-off', 'send', 'change', 'other'];
-const CANONICAL_INTENTS = ['whats-new', 'whats-due', 'whats-on'];
-const KEYS = ['domain', 'intent', 'canonical', 'subject', 'when', 'aliases'];
-
-/** The intent every tool declares — this table is the assertion. */
-const EXPECTED_INTENT: Record<string, string> = {
-  resy_get_profile: 'lookup',
-  resy_list_payment_methods: 'lookup',
-  resy_search_venues: 'lookup',
-  resy_find_slots: 'lookup',
-  resy_get_venue: 'lookup',
-  resy_list_reservations: 'whats-on',
-  resy_book: 'change',
-  resy_cancel: 'change',
-  resy_list_favorites: 'lookup',
-  resy_add_favorite: 'change',
-  resy_remove_favorite: 'change',
-  resy_list_notify: 'lookup',
-  resy_add_notify: 'change',
-  resy_remove_notify: 'change',
+/** The tools per declared intent — this table is the assertion. */
+const EXPECTED_BY_INTENT: Record<string, string[]> = {
+  lookup: [
+    'resy_find_slots',
+    'resy_get_profile',
+    'resy_get_venue',
+    'resy_list_favorites',
+    'resy_list_notify',
+    'resy_list_payment_methods',
+    'resy_search_venues',
+  ],
+  'whats-on': ['resy_list_reservations'],
+  change: [
+    'resy_add_favorite',
+    'resy_add_notify',
+    'resy_book',
+    'resy_cancel',
+    'resy_remove_favorite',
+    'resy_remove_notify',
+  ],
 };
 
 const request = vi.fn();
 const client = { request, describeCredential: vi.fn() } as unknown as ResyClient;
 
 async function harness() {
-  return createTestHarness((server) => {
-    for (const register of [
-      registerHealthcheckTools, registerUserTools, registerVenueTools,
-      registerReservationTools, registerFavoriteTools, registerNotifyTools,
-    ]) register(server, client);
-  });
-}
-
-async function served(): Promise<Listed[]> {
-  const h = await harness();
-  const { tools } = await h.client.listTools();
-  await h.close();
-  return tools as Listed[];
+  return createTestHarness((server) => registerAll(server, client));
 }
 
 beforeEach(() => request.mockReset());
 
 describe('_meta.mint on tools/list', () => {
-  it('names every served tool, so a new tool cannot skip the decision', async () => {
-    const names = (await served()).map((t) => t.name).filter((n) => n !== 'resy_healthcheck');
-    expect(names.sort()).toEqual(Object.keys(EXPECTED_INTENT).sort());
+  it('every hint meets the host contract, all in the food group', async () => {
+    expectMintHintContract(await servedTools(), { prefix: 'resy', domain: 'food' });
   });
 
-  it('leaves only the mcp-utils healthcheck unhinted', async () => {
-    const unhinted = (await served()).filter((t) => !t._meta?.mint).map((t) => t.name);
-    expect(unhinted).toEqual(['resy_healthcheck']);
-  });
-
-  it.each(Object.entries(EXPECTED_INTENT))('%s is in the food group with intent %s', async (name, intent) => {
-    const mint = (await served()).find((t) => t.name === name)?._meta?.mint;
-    expect(mint).toBeDefined();
-    expect(mint!.domain).toBe('food');
-    expect(mint!.intent).toBe(intent);
-  });
-
-  it('every hint is shaped per the host contract', async () => {
-    for (const t of await served()) {
-      const m = t._meta?.mint;
-      if (!m) continue;
-      expect(Object.keys(m).filter((k) => !KEYS.includes(k)), t.name).toEqual([]);
-      expect(DOMAINS, t.name).toContain(m.domain);
-      expect(INTENTS, t.name).toContain(m.intent);
-      const props = t.inputSchema.properties ?? {};
-      if ('canonical' in m) {
-        expect(m.canonical, t.name).toBe(true);
-        expect(t.annotations?.readOnlyHint, t.name).toBe(true);
-        expect(CANONICAL_INTENTS, t.name).toContain(m.intent);
-      }
-      if ('subject' in m) expect(props, t.name).toHaveProperty(m.subject);
-      if ('when' in m) {
-        expect(Object.keys(m.when).sort(), t.name).toEqual(['end', 'start']);
-        expect(props, t.name).toHaveProperty(m.when.start);
-        expect(props, t.name).toHaveProperty(m.when.end);
-      }
-      if ('aliases' in m) {
-        expect(m.aliases.length, t.name).toBeLessThanOrEqual(8);
-        for (const a of m.aliases as string[]) {
-          expect(a.length, t.name).toBeLessThanOrEqual(40);
-          expect(a, t.name).toBe(a.toLowerCase());
-        }
-      }
-    }
-  });
-
-  it('has at most one canonical read per whats-new / whats-due / whats-on', async () => {
-    const canonical = (await served()).filter((t) => t._meta?.mint?.canonical === true);
-    for (const intent of CANONICAL_INTENTS) {
-      expect(canonical.filter((t) => t._meta!.mint!.intent === intent).length, intent).toBeLessThanOrEqual(1);
-    }
-    expect(canonical.map((t) => t.name)).toEqual(['resy_list_reservations']);
+  it('declares the intent table, with the healthcheck the only unhinted tool', async () => {
+    const report = mintHintReport(await servedTools(), { prefix: 'resy', domain: 'food' });
+    const sorted = Object.fromEntries(
+      Object.entries(report.byIntent).map(([intent, names]) => [intent, [...names].sort()]),
+    );
+    expect(sorted).toEqual(EXPECTED_BY_INTENT);
+    expect(report.missing).toEqual([]);
+    expect(report.canonical).toEqual(['resy_list_reservations']);
   });
 
   it('the reservations read is the canonical whats-on, with no subject (one account) and no range', async () => {
-    const t = (await served()).find((x) => x.name === 'resy_list_reservations')!;
+    const t = (await servedTools()).find((x) => x.name === 'resy_list_reservations')!;
     expect(t._meta?.mint).toEqual({
       domain: 'food',
       intent: 'whats-on',
       canonical: true,
       aliases: ['reservation', 'reservations', 'dinner', 'restaurant', 'table', 'booking', 'eating out'],
     });
-    expect(t.inputSchema.properties?.view?.enum).toEqual(['full', 'brief']);
+    const view = (t.inputSchema as { properties?: Record<string, { enum?: unknown[] }> }).properties?.view;
+    expect(view?.enum).toEqual(['full', 'brief']);
   });
 });
 

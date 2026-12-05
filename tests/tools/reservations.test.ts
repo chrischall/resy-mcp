@@ -2,7 +2,14 @@ import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vites
 import type { ResyClient } from '../../src/client.js';
 import { confirmationFromEnv, requireConfirmationWithFallback } from '@chrischall/mcp-utils';
 import { bookingTermsToken, confirmsByToken, registerReservationTools } from '../../src/tools/reservations.js';
-import { createTestHarness } from '../helpers.js';
+import {
+  confirmPreview,
+  type ConfirmPreview,
+  createTestHarness,
+  ELICIT_ACCEPT,
+  ELICIT_DECLINE,
+  restoreEnvAfterEach,
+} from '@chrischall/mcp-utils/test';
 
 const mockRequest = vi.fn();
 const mockClient = { request: mockRequest } as unknown as ResyClient;
@@ -235,12 +242,8 @@ describe('reservation tools (list/cancel)', () => {
   // prompted, so under the default MCP_CONFIRM_MODE (ask-user) every write
   // runs the two-step token flow. Phase 1 returns a preview and a
   // confirmToken and does nothing; phase 2 (same args + token) writes.
-  const SAVED_CONFIRM_MODE = process.env.MCP_CONFIRM_MODE;
+  restoreEnvAfterEach(['MCP_CONFIRM_MODE']);
   beforeEach(() => { delete process.env.MCP_CONFIRM_MODE; });
-  afterEach(() => {
-    if (SAVED_CONFIRM_MODE === undefined) delete process.env.MCP_CONFIRM_MODE;
-    else process.env.MCP_CONFIRM_MODE = SAVED_CONFIRM_MODE;
-  });
 
   function parse(result: { content: unknown[] }): any {
     return JSON.parse((result.content[0] as { text: string }).text);
@@ -248,19 +251,18 @@ describe('reservation tools (list/cancel)', () => {
 
   /** Phase 1, then phase 2 with the token phase 1 returned. */
   async function confirmed(name: string, args: Record<string, unknown>) {
-    const first = parse(await harness.callTool(name, args));
-    expect(first.status).toBe('confirmation-required');
-    expect(typeof first.confirmToken).toBe('string');
+    // `preview` is this tool's own shape; the tests read its fields directly.
+    const first = (await confirmPreview(harness, name, args)) as ConfirmPreview & { preview: any };
     const result = await harness.callTool(name, { ...args, confirmToken: first.confirmToken });
     return { first, result };
   }
 
   /** A harness whose client CAN be prompted, answering every prompt with `action`. */
   function promptingHarness(action: 'accept' | 'decline') {
-    return createTestHarness((server) => registerReservationTools(server, mockClient), {
-      elicitation: async () =>
-        action === 'accept' ? { action: 'accept', content: { confirmed: true } } : { action: 'decline' },
-    });
+    return createTestHarness(
+      (server) => registerReservationTools(server, mockClient),
+      action === 'accept' ? ELICIT_ACCEPT : ELICIT_DECLINE,
+    );
   }
 
   const posts = (path: string) => mockRequest.mock.calls.filter((c) => c[0] === 'POST' && c[1] === path);
