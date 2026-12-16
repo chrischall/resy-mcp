@@ -83,7 +83,7 @@ curl -s '<url>' \
 
 POST/DELETE bodies are `application/x-www-form-urlencoded`
 (`--data-urlencode`), except venue search which sends a single
-`struct_data` field containing JSON. All 14 request/response shapes,
+`struct_data` field containing JSON. All 15 request/response shapes,
 copy-pasteable, are in `references/resy-api.md`.
 
 ## The one rule: resolve venue → slot → book_token before booking

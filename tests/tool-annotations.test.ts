@@ -32,7 +32,8 @@ describe('tool annotations', () => {
   it('holds the destructive set to the writes with no inverse', () => {
     // resy_book spends a slot and can charge the card (no-show fee / deposit),
     // and resy_cancel gives the table up — neither has an inverse here.
-    // Favorites add/remove and notify add/remove are each other's inverses.
+    // Favorites add/remove and notify add/remove are each other's inverses;
+    // resy_update_reservation restores the `previous` values it returns.
     const destructive = served
       .filter((t) => t.annotations?.readOnlyHint === false && t.annotations?.destructiveHint !== false)
       .map((t) => t.name)

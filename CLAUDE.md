@@ -1,6 +1,6 @@
 # resy-mcp
 
-MCP server for Resy. Wraps Resy's private web-app API and exposes 14 `resy_*` tools over stdio: search venues, find slots, book/cancel reservations, manage favorites, and Priority Notify subscriptions.
+MCP server for Resy. Wraps Resy's private web-app API and exposes 16 `resy_*` tools over stdio: search venues, find slots, book/cancel reservations, set their occasion and special request, manage favorites, and Priority Notify subscriptions.
 
 > Resy has no official public API. This server calls the same endpoints the resy.com web app calls. Use at your own discretion.
 
@@ -34,7 +34,7 @@ node dist/bundle.js
 
 ## Tool naming
 
-All tools are prefixed `resy_` (14 total). The manifest's `tools[]` array in `manifest.json` is the canonical list.
+All tools are prefixed `resy_` (16 total). The manifest's `tools[]` array in `manifest.json` is the canonical list.
 
 ## Architecture
 
@@ -68,7 +68,8 @@ src/
     venues.ts           # resy_search_venues, resy_find_slots, resy_get_venue
                         #   + shared findSlotsAtVenue() helper used by resy_book
     reservations.ts     # resy_list_reservations, resy_cancel, resy_book
-                        #   (composite: find → details → book)
+                        #   (composite: find → details → book),
+                        #   resy_update_reservation (occasion / special request)
     notify.ts           # resy_list_notify, resy_add_notify, resy_remove_notify
     favorites.ts        # resy_list_favorites, resy_add_favorite, resy_remove_favorite
 
@@ -135,7 +136,7 @@ Write a failing test before implementation. Keep tool tests in `tests/tools/<nam
 
 - All tools are `resy_*`-prefixed.
 - Tool return shape: `textResult(data)` (re-exported by `src/mcp.ts` from `@chrischall/mcp-utils`) → `{ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] }`. Don't hand-roll the wrapper.
-- Every tool sets `openWorldHint: true` (they all call api.resy.com). Read-only tools set `annotations: { readOnlyHint: true, openWorldHint: true }`; every write declares an explicit boolean `destructiveHint` — `false` only when another tool here undoes it (favorites and notify add/remove), `true` for `resy_book` and `resy_cancel`. `tests/tool-annotations.test.ts` enforces this and that `manifest.json` `tools[]` matches the served names.
+- Every tool sets `openWorldHint: true` (they all call api.resy.com). Read-only tools set `annotations: { readOnlyHint: true, openWorldHint: true }`; every write declares an explicit boolean `destructiveHint` — `false` only when a later call here undoes it (favorites and notify add/remove, and `resy_update_reservation`, which returns the `previous` values it can restore), `true` for `resy_book` and `resy_cancel`. `tests/tool-annotations.test.ts` enforces this and that `manifest.json` `tools[]` matches the served names.
 - Form-encoded bodies use `URLSearchParams`; `ResyClient.request` detects the instance and sets `Content-Type: application/x-www-form-urlencoded` automatically. Otherwise it JSON-encodes.
 - Times are normalized to `HH:MM` at the MCP boundary even though Resy uses `HH:MM:SS` on the wire.
 
@@ -147,6 +148,10 @@ Write a failing test before implementation. Keep tool tests in `tests/tools/<nam
 - Favorites has no DELETE — `POST /3/user/favorites` toggles via `favorite=1|0`.
 - `DELETE /2/notify` needs the **full** spec as query params (`notify_request_id`, `venue_id`, `day`, `num_seats`, `service_type_id`), not just the id. `resy_remove_notify` looks the spec up internally so callers only pass `notify_id`.
 - Resy's `scope` query param on `/3/user/reservations` is currently a no-op — all scopes return the same list. `resy_list_reservations` filters by `today` client-side.
+- Occasion and special request are both written by `POST /2/reservation/special_request` (form-encoded, `resy_token` plus either `occasion` + `occasion_id` or `description`; empty values clear). The write field `description` reads back as `special_request` on `/3/user/reservations`. The web app sends the two as separate requests, so `resy_update_reservation` does too; whether they can be combined is unknown. Setting and clearing `description` was verified live on 2026-12-16; the occasion writes come from the web bundle and have not been called live.
+- The occasion ids (`OCCASION_IDS` in `src/tools/reservations.ts`) are the `category_id === 2 && group_id === 6` tags of `GET https://annotation.resy.com/1/tags`, read on 2026-12-16. That host needs a signed-in user (the public api key alone gets a 401), and the server never calls it: the ids are compiled in, so it is not in `mint.yaml`'s `egress.allow`.
+- `occasion` can read back as null, `""` or the string `"null"`; all three mean unset.
+- `resy_token` is minted fresh on EVERY read of `/3/user/reservations` (verified live 2026-12-16: four reads, four tokens, none of them `rr://…`). A token from one read never matches a later one, so look a reservation up by `reservation_id`, as `resy_update_reservation` does.
 - Slot times come back without a timezone offset (restaurant-local); `extractHHMM` parses the string directly to avoid TZ-shifting via `new Date()`.
 - `resy_book` flow: `findSlotsAtVenue` → `GET /3/details?config_id=...` for the `book_token` → `POST /3/book` with `struct_payment_method`. Default payment method is resolved from `/2/user` if `payment_method_id` is omitted. It books only the exact slot a preview showed. `terms_token` is `bookingTermsToken()`, a fingerprint of the slot type and the raw `/3/details` cancellation/payment blocks (golden vectors pin its bytes — it is in the confirm-token payload). How the slot is pinned depends on the rail (fleet-audit#1103): on the **elicitation** rail the call must carry `desired_time` + `slot_type` (several seatings share a time, each with its own fees) + `terms_token`, else it re-previews without prompting; on the **token** rail the preview itself is phase 1 (it carries the `confirmToken`, whose payload binds time, slot type and terms token), and confirming needs only `desired_time` + `confirmToken` — any drift is `DRAFT_CHANGED`. A token call without the exact time (none, or a closest match) re-previews without spending the token.
 - **Confirmations** (`resy_book`, `resy_cancel`): `resy_cancel` uses mcp-utils' shared `confirmWrite` kit (binds the `POST /3/cancel`, the reservation as read and the preview, on both rails). `resy_book` keeps `requireConfirmationWithFallback` + `confirmationFromEnv` directly, because `confirmWrite` also binds the displayed preview and the book preview legitimately differs between the phases (`requested_time`, the closest/changed notes, other slots), which would make every two-value confirm `DRAFT_CHANGED`; it passes an explicit elicitation `binding` over the same payload instead, and predicts the rail with `confirmsByToken` (tested against the library for every capability shape). A client that supports elicitation gets a prompt (unless `MCP_CONFIRM_ELICITATION=off`); one that cannot be prompted gets the two-step token flow (phase 1 returns `status: "confirmation-required"`, the preview and a `confirmToken`; phase 2 repeats the call with it), governed by `MCP_CONFIRM_MODE` / `MCP_CONFIRM_TTL_SECONDS` / `MCP_CONFIRM_SECRET`. The token binds a payload rebuilt from a fresh read on every call (`resy_book`: venue, date, party size, slot time + type, terms token, payment id, `allow_duplicate`; `resy_cancel`: the reservation looked up by `resy_token`), so a change between the phases is refused as `DRAFT_CHANGED`. The pinned-slot and duplicate guards run around the gate. The `resy_book` payload shape is a wire contract: change it and every approval in flight across the deploy is refused as `DRAFT_CHANGED`.
@@ -200,6 +205,7 @@ write-verification, transport archetypes, testing traps) live in
 - **429 retry**: a single retry after Resy's `Retry-After` (delta-seconds; 2s when absent or unparseable, capped at 30s), then surface the error. The retry runs through `TokenManager.withAuth` like the first attempt, so a 401 on it still re-mints once.
 - **Request timeout**: every api.resy.com round trip runs under a 30s per-attempt `AbortSignal.timeout`, combined with the MCP caller's cancellation (ambient via mcp-utils). A timed-out or cancelled non-GET reports its outcome as UNKNOWN; `resy_book` booking calls also refuse when a reservation already exists at that venue/date (`allow_duplicate` overrides), so a retry after a lost response can't double-book.
 - **`resy_cancel` response is undocumented**: the tool returns `{ cancelled, outcome, raw }` — `cancelled` is always a boolean (never null; its contract since 1.0) and `outcome` is `cancelled` / `not_cancelled` / `unknown`. An explicit failure signal (`ok: false`, status matching `fail|error|denied`, or an `error*` field) is `not_cancelled`; an explicit success (`ok: true` or a status matching `cancel`) is `cancelled`. Anything else — including an empty body — is settled by re-reading `/3/user/reservations`: `cancelled` only if the reservation is gone, `not_cancelled` (with a `note`) if it is still listed, and `unknown` (`cancelled: false` plus a `note`) when the re-read fails or the token was never listed.
+- **`resy_update_reservation` never trusts the POST**: the response body's shape is unknown, so a 2xx is not success and an error is not failure (the client also throws on a 2xx with a non-JSON body). The outcome per field comes from re-reading the reservation by `reservation_id`: `updated` (reads back as requested), `not_updated` (still the old value), or `unknown` (re-read failed, or a third value). Both fields are always attempted; POST errors are returned in `errors`, and the call throws only when every POST failed and nothing changed.
 - **Slot tokens expire fast** — `resy_find_slots` returns `config_token`s that must be exchanged for a `book_token` (via `GET /3/details`) and then booked promptly. `resy_book` does the whole chain in one call.
 - **Notify date window** ≈ 30 days. Resy rejects dates outside this window with an API error.
-- **No write tests against live API.** `npm run smoke` is read-only by design. Verify write paths (`resy_book`, `resy_cancel`, favorites toggles, notify add/remove) only via mocked unit tests unless you're knowingly mutating real account state.
+- **No write tests against live API.** `npm run smoke` is read-only by design. Verify write paths (`resy_book`, `resy_cancel`, `resy_update_reservation`, favorites toggles, notify add/remove) only via mocked unit tests unless you're knowingly mutating real account state.

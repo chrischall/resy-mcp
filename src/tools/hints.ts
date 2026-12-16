@@ -24,6 +24,10 @@ export const RESERVATIONS_META = foodMeta('whats-on', {
 export const BOOK_META = foodMeta('change', { aliases: ['book a table', 'make a reservation', 'table for', 'dinner reservation'] });
 /** Cancelling a reservation. */
 export const CANCEL_META = foodMeta('change', { aliases: ['cancel my reservation', 'cancel dinner'] });
+/** Setting the occasion or special request on a reservation already made. */
+export const UPDATE_RESERVATION_META = foodMeta('change', {
+  aliases: ['birthday', 'anniversary', 'special request', 'note to restaurant', 'celebrating', 'dietary note'],
+});
 /** Saving or unsaving a favorite venue. */
 export const FAVORITE_META = foodMeta('change', { aliases: ['hit list', 'favorite restaurant'] });
 /** Joining or leaving a Priority Notify waitlist. */

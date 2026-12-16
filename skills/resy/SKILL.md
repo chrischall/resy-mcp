@@ -1,6 +1,6 @@
 ---
 name: resy
-description: Manage Resy restaurant reservations via MCP — search venues, book tables, list and cancel reservations, manage favorites, and subscribe to Priority Notify. Triggers on phrases like "book a table at", "find me a reservation", "what reservations do I have", "cancel my Resy", "add to my Resy hit list", or any request involving restaurant reservations on Resy. Requires resy-mcp installed and the resy server registered (see Setup below).
+description: Manage Resy restaurant reservations via MCP — search venues, book tables, list and cancel reservations, set the occasion or special request on one, manage favorites, and subscribe to Priority Notify. Triggers on phrases like "book a table at", "find me a reservation", "what reservations do I have", "cancel my Resy", "tell the restaurant it's a birthday", "add to my Resy hit list", or any request involving restaurant reservations on Resy. Requires resy-mcp installed and the resy server registered (see Setup below).
 ---
 
 # resy-mcp
@@ -53,7 +53,7 @@ Anywhere else, add it to `.mcp.json` in your project (or `~/.claude.json`):
 
 Resy is reached through your own signed-in browser tab, so it needs the **ContextMint Bridge** extension (the renamed fetchproxy extension, same maintainer):
 
-- **Install:** from the Chrome Web Store or, for Safari, the App Store (both list it as ContextMint Bridge); or load the Chrome zip from [nullnet-app/contextmint-bridge releases](https://github.com/nullnet-app/contextmint-bridge/releases) unpacked (`chrome://extensions` → Developer mode → Load unpacked), verifying it first with `shasum -a 256 -c contextmint-bridge-chrome-<version>.zip.sha256`.
+- **Install:** the Chrome Web Store and App Store listings (both as ContextMint Bridge) are not public yet. Until they are, install a build from [nullnet-app/contextmint-bridge releases](https://github.com/nullnet-app/contextmint-bridge/releases): for Chrome, verify the zip with `shasum -a 256 -c contextmint-bridge-chrome-<version>.zip.sha256` and load it unpacked (`chrome://extensions` → Developer mode → Load unpacked); for Safari, follow the bridge repo's README.
 - **Sign in** to Resy in that browser and leave a tab open.
 - **Pair once:** the first call prints an 8-digit pair code (`NNNN-NNNN`); check it matches the extension popup and approve. The approval persists.
 - **Two browsers with the extension?** The other one prints a fresh pair code on every call while the call still succeeds. Do not approve those codes.
@@ -94,7 +94,7 @@ Every tool that changes something is confirmation-gated. Asks the user to confir
 - Operator settings: `MCP_CONFIRM_MODE` (`ask-user`, the default; `auto` lets the model use the token after reviewing the preview; `refuse` disables the token fallback) and `MCP_CONFIRM_ELICITATION=off` for a client that advertises prompts but never shows them. The full contract is [CONFIRM-TOKEN.md](https://github.com/chrischall/mcp-utils/blob/main/docs/CONFIRM-TOKEN.md).
 <!-- /fleet:confirm -->
 
-Here the gated writes are `resy_book` and `resy_cancel`. Favorites and Priority Notify changes undo each other, so they run without a confirmation step.
+Here the gated writes are `resy_book` and `resy_cancel`. Favorites and Priority Notify changes undo each other, and `resy_update_reservation` returns the `previous` values it can restore, so they run without a confirmation step.
 
 <!-- fleet:untrusted -->
 ## Untrusted content
@@ -125,6 +125,7 @@ Here the third-party text is venue names (the restaurants' own text), most visib
 | `resy_book(venue_id, date, party_size, desired_time?, slot_type?, terms_token?, allow_closest_time?, lat?, lng?, payment_method_id?, allow_duplicate?, confirmToken?)` | Composite: find fresh slot → details → book. It books ONLY the exact previewed slot. `desired_time` is "HH:MM" (24h); an unavailable time returns the available times unless `allow_closest_time: true` previews the nearest. `slot_type` picks a seating (Dining Room / Bar / Patio) when several share a time. On a client without prompts, the preview comes back as `confirmation-required` with a `confirmToken` bound to that slot's time, seating type and terms; after the user approves, repeat the call with the preview's time as `desired_time` and the `confirmToken` (see `MCP_CONFIRM_MODE`). On a client with prompts (unless the server sets `MCP_CONFIRM_ELICITATION=off`, which sends every client down the `confirmToken` path), call again with `desired_time` + `slot_type` + `terms_token` (a fingerprint of the seating type and cancellation/payment terms) from the preview and the user is prompted. If the slot, its type or its terms changed, nothing is booked and a fresh preview is returned. The booking refuses if you already hold a reservation at that venue that date (e.g. an earlier timed-out call that went through) unless `allow_duplicate: true` — checked before you are asked to confirm, so an approval is never wasted; with `allow_duplicate: true` the preview lists the existing reservation(s). Uses default payment method unless `payment_method_id` is supplied; either way the preview names the card (brand and last-4), and an id that is not one of your saved cards is refused. |
 | `resy_list_reservations(scope?, view?)` | List reservations. `scope`: `upcoming` (default), `past`, or `all`. Each result includes the `resy_token` needed for cancellation. `view: "brief"` answers one line per reservation instead: `<venue> <HH:MM>, party of <n> — <YYYY-MM-DDTHH:MM or no date> — <booked\|past>`. |
 | `resy_cancel(resy_token, confirmToken?)` | Cancel by `resy_token` (`rr://…`). Asks the user to confirm first (the Resy account, venue, date, time, party size, any fee): a prompt where the client supports one (unless `MCP_CONFIRM_ELICITATION=off`), otherwise a preview plus `confirmToken` that a repeat call passes back. Returns `cancelled` (always a boolean — `true` only when confirmed) and `outcome` (`cancelled` / `not_cancelled` / `unknown`), set from an explicit success/failure in Resy's response, and otherwise by checking whether the reservation is still listed. On `outcome: "unknown"` the reservation may still have been cancelled — check `resy_list_reservations` before retrying. |
+| `resy_update_reservation(reservation_id, occasion?, special_request?)` | Set or clear the occasion (`Anniversary`, `Birthday`, `Business`, `Graduation`, or `none` to clear) and/or the special request (free text that replaces the current one; `""` clears) on an upcoming reservation. Pass at least one; an omitted field is left unchanged. Returns the current values, the `previous` ones, and `outcomes` per field (`updated` / `not_updated` / `unknown`), checked by re-reading the reservation. Takes the `reservation_id`, not the `resy_token`, which Resy changes on every read. |
 
 ### Favorites
 | Tool | Description |
@@ -178,13 +179,13 @@ for a host that reads several sources at once — see "In context groups"). It
 has no compact rung because its records are built field by field with no media
 URL in them.
 
-The other nine tools take no `view`:
+The other ten tools take no `view`:
 
 - **`resy_find_slots` and `resy_get_venue`** build their answers field by field
   (`formatSlot`, `formatVenue`). No upstream payload survives into the
   response, and no media URL with it — there is nothing for the rung to remove.
-- **`resy_book`, `resy_cancel`, `resy_add_favorite`, `resy_remove_favorite`,
-  `resy_add_notify`, `resy_remove_notify`** are writes. A write's response is a
+- **`resy_book`, `resy_cancel`, `resy_update_reservation`, `resy_add_favorite`,
+  `resy_remove_favorite`, `resy_add_notify`, `resy_remove_notify`** are writes. A write's response is a
   receipt — a `resy_token`, a confirmation, a status — with nothing to strip and
   everything to keep.
 - **`resy_healthcheck`** answers reachability and auth.
@@ -192,13 +193,13 @@ The other nine tools take no `view`:
 <!-- fleet:context-groups -->
 ## In context groups
 
-Resy is a member of the **food** group (mcp-host context groups): 14 of 15 tools carry `_meta.mint`; `resy_healthcheck` carries none.
+Resy is a member of the **food** group (mcp-host context groups): 15 of 16 tools carry `_meta.mint`; `resy_healthcheck` carries none.
 
 - **Canonical read:** `resy_list_reservations` answers **what's on**.
 - Nothing here answers **what's new** or **what's due**.
 - Every other hinted tool, by intent:
   - **lookup:** `resy_get_profile`, `resy_list_payment_methods`, `resy_search_venues`, `resy_find_slots`, `resy_get_venue`, `resy_list_favorites`, `resy_list_notify`
-  - **change:** `resy_cancel`, `resy_book`, `resy_add_favorite`, `resy_remove_favorite`, `resy_add_notify`, `resy_remove_notify`
+  - **change:** `resy_cancel`, `resy_update_reservation`, `resy_book`, `resy_add_favorite`, `resy_remove_favorite`, `resy_add_notify`, `resy_remove_notify`
 - **Browser-bridged:** every call rides your signed-in tab through the ContextMint Bridge, so when the browser is closed (or the extension is not connected) the group answers that Resy needs your browser open, rather than an empty list.
 <!-- /fleet:context-groups -->
 
@@ -247,6 +248,13 @@ resy_list_reservations() → find resy_token for the one to cancel
 resy_cancel(resy_token)
   → a confirmation prompt (unless MCP_CONFIRM_ELICITATION=off), or a preview plus
     confirmToken to pass back once the user approves
+```
+
+**Add an occasion or a note to the restaurant** (also the follow-up to `resy_book`, which takes neither):
+```
+resy_list_reservations() → find the reservation_id (resy_book returns it too)
+resy_update_reservation(reservation_id, occasion: "Birthday", special_request: "Window table if possible")
+  → check outcomes; to undo, call again with the previous values
 ```
 
 **Stalking a hard-to-get table:**
