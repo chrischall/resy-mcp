@@ -7,6 +7,7 @@ import {
   currentCallSignal,
   fetchBounded,
   readEnvVar,
+  refuseIfWriteCancelled,
   loadDotenvSafely,
   parseBoolEnv,
   parseRetryAfterMs,
@@ -244,6 +245,9 @@ export class ResyClient {
     const attempt = async (): Promise<Captured> => {
       let captured: Captured | null = null;
       await this.tokens.withAuth(async (token) => {
+        // A write cancelled before it leaves (during the reads, the mint or a
+        // 429 wait) is refused as not sent, rather than reported as UNKNOWN.
+        if (method.toUpperCase() !== 'GET') refuseIfWriteCancelled();
         const { res, text } = await this.timedFetch(method, path, `${BASE_URL}${path}`, {
           ...init,
           headers: buildHeaders(token),

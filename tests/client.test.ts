@@ -1051,13 +1051,28 @@ describe('ResyClient — request timeout and caller cancellation', () => {
 
   it("aborts the in-flight request when the MCP caller cancels the tool call", async () => {
     const { withCallSignal } = await import('@chrischall/mcp-utils');
-    vi.stubGlobal('fetch', hangingFetch());
+    const fetchMock = hangingFetch();
+    vi.stubGlobal('fetch', fetchMock);
     const caller = new AbortController();
     const client = new ResyClient({ requestTimeoutMs: 60_000 });
     const pending = withCallSignal(caller.signal, () => client.request('POST', '/3/book', new URLSearchParams()));
+    const settled = pending.catch((e: Error) => e);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled()); // in flight: Resy may have acted
     caller.abort(new Error('client went away'));
-    const err = await pending.catch((e: Error) => e);
+    const err = await settled;
     expect((err as Error).message).toMatch(/cancelled.*POST \/3\/book/);
     expect((err as Error).message).toMatch(/outcome is UNKNOWN/);
+  });
+
+  it('never sends a write whose tool call was already cancelled, and says nothing changed', async () => {
+    const { errorKindOf, withCallSignal } = await import('@chrischall/mcp-utils');
+    const fetchMock = hangingFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    const err = await withCallSignal(AbortSignal.abort(new Error('client went away')), () =>
+      new ResyClient().request('POST', '/3/book', new URLSearchParams())
+    ).catch((e: Error) => e);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(errorKindOf(err)).toBe('not_sent');
+    expect((err as Error).message).not.toMatch(/UNKNOWN/);
   });
 });
