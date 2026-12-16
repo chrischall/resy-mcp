@@ -21,7 +21,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import type { ResyClient } from '../client.js';
 import { minifiedResult } from '../mcp.js';
 import { findSlotsAtVenue, type FormattedSlot } from './venues.js';
-import { BOOK_META, CANCEL_META, RESERVATIONS_META } from './hints.js';
+import { BOOK_META, CANCEL_META, RESERVATIONS_META, UPDATE_RESERVATION_META } from './hints.js';
 
 /**
  * Real Resy shape from GET /3/user/reservations (verified via smoke):
@@ -417,11 +417,19 @@ function accountLabel(user: ResyUserSummary): string | undefined {
 async function findReservationByToken(
   client: ResyClient,
   resyToken: string
-): Promise<ReturnType<typeof formatReservation> | undefined> {
+): Promise<FoundReservation | undefined> {
+  return findReservation(client, (r) => r.resy_token === resyToken);
+}
+
+type FoundReservation = ReturnType<typeof formatReservation>;
+
+async function findReservation(
+  client: ResyClient,
+  matches: (r: RawReservation) => boolean
+): Promise<FoundReservation | undefined> {
   const data = await client.request<ReservationsResponse>('GET', '/3/user/reservations');
-  const venues = data.venues ?? {};
-  const match = (data.reservations ?? []).find((r) => r.resy_token === resyToken);
-  return match ? formatReservation(match, venues) : undefined;
+  const match = (data.reservations ?? []).find(matches);
+  return match ? formatReservation(match, data.venues ?? {}) : undefined;
 }
 
 /**
@@ -441,6 +449,40 @@ async function findReservationsAtVenueOnDate(
   return (data.reservations ?? [])
     .filter((r) => r.venue?.id === venueId && r.day === date)
     .map((r) => formatReservation(r, venues));
+}
+
+// ─── resy_update_reservation helpers ──────────────────────────────────
+
+/**
+ * Resy's occasion tags: the `category_id === 2 && group_id === 6` entries of
+ * `GET https://annotation.resy.com/1/tags`, read from the signed-in web app on
+ * 2026-12-16. Compiled in rather than fetched: they are fixed site-wide tags,
+ * and fetching them would add a second host at runtime. If Resy ever renumbers
+ * them, the re-read after the write is what reports it.
+ */
+const OCCASION_IDS = {
+  Anniversary: 149470,
+  Birthday: 149474,
+  Business: 149476,
+  Graduation: 149480,
+} as const;
+
+type EditableField = 'occasion' | 'special_request';
+type FieldOutcome = 'updated' | 'not_updated' | 'unknown';
+
+/** The two writable fields as read. An unset occasion can read back as null,
+ *  "" or the string "null"; all three become null, as in the web app. */
+function editableFields(r: FoundReservation): Record<EditableField, string | null> {
+  return {
+    occasion: r.occasion && r.occasion !== 'null' ? r.occasion : null,
+    special_request: r.special_request || null,
+  };
+}
+
+/** Equal up to surrounding whitespace and line endings; null and "" are both unset. */
+function sameText(a: string | null, b: string | null): boolean {
+  const norm = (t: string | null) => (t ?? '').replace(/\r\n?/g, '\n').trim();
+  return norm(a) === norm(b);
 }
 
 /** How every gated write here asks for approval (see MCP_CONFIRM_MODE in the README). */
@@ -472,7 +514,7 @@ export function registerReservationTools(
     'resy_list_reservations',
     {
       description:
-        "List the user's Resy reservations. Defaults to upcoming; pass scope=\"past\" or \"all\" to broaden. Each result includes the resy_token needed for cancellation, plus occasion/special_request/cancellability.",
+        "List the user's Resy reservations. Defaults to upcoming; pass scope=\"past\" or \"all\" to broaden. Each result includes the resy_token needed for cancellation and the reservation_id that resy_update_reservation takes, plus occasion/special_request/cancellability.",
       _meta: RESERVATIONS_META,
       annotations: { readOnlyHint: true, openWorldHint: true },
       inputSchema: z.object({
@@ -653,6 +695,138 @@ export function registerReservationTools(
   );
 
   server.registerTool(
+    'resy_update_reservation',
+    {
+      description:
+        'Set or clear the occasion and/or the special request (the note to the restaurant) on an existing upcoming Resy ' +
+        'reservation. Pass at least one of the two; an omitted field is left unchanged. The special request is replaced, ' +
+        'not appended to. Runs without a confirmation step: the result carries the `previous` values, which the same ' +
+        'tool can restore. The change is checked by re-reading the reservation, and `outcomes` says per field ' +
+        '"updated", "not_updated" or "unknown" (check resy_list_reservations). Party size, date and time cannot be changed here.',
+      _meta: UPDATE_RESERVATION_META,
+      annotations: toolAnnotations({
+        title: 'Set the occasion or special request on a Resy reservation',
+        readOnly: false,
+        destructive: false,
+        openWorld: true,
+      }),
+      inputSchema: z.object({
+        reservation_id: z
+          .number()
+          .int()
+          .positive()
+          .describe('From resy_list_reservations or resy_book. (Not the resy_token, which changes on every read.)'),
+        occasion: z
+          .enum(['Anniversary', 'Birthday', 'Business', 'Graduation', 'none'])
+          .optional()
+          .describe('The occasion, or "none" to clear it. Omit to leave it unchanged.'),
+        special_request: z
+          .string()
+          .optional()
+          .describe('Free text for the restaurant, or "" to clear it. Omit to leave it unchanged.'),
+      }),
+    },
+    async ({ reservation_id, occasion, special_request }) => {
+      // One entry per field passed: the value it should read back as, and the
+      // form fields that write it (the write field for special_request is
+      // `description`).
+      const edits: Array<{ field: EditableField; wanted: string | null; form: Record<string, string> }> = [];
+      if (occasion !== undefined) {
+        edits.push(
+          occasion === 'none'
+            ? { field: 'occasion', wanted: null, form: { occasion: '', occasion_id: '' } }
+            : { field: 'occasion', wanted: occasion, form: { occasion, occasion_id: String(OCCASION_IDS[occasion]) } }
+        );
+      }
+      if (special_request !== undefined) {
+        edits.push({ field: 'special_request', wanted: special_request, form: { description: special_request } });
+      }
+      if (edits.length === 0) {
+        throw new Error('Nothing to update: pass occasion, special_request, or both.');
+      }
+
+      // By reservation_id: Resy mints a new resy_token on every read, so one the
+      // caller got from an earlier list never matches. The writes use the token
+      // this read returns.
+      const byId = (r: RawReservation) => r.reservation_id === reservation_id;
+      const before = await findReservation(client, byId);
+      if (!before) {
+        throw new Error(
+          `Reservation ${reservation_id} was not found; nothing was changed. ` +
+            'Take the reservation_id from resy_list_reservations.'
+        );
+      }
+      if (before.date && before.date < upcomingBoundaryYMD()) {
+        throw new Error(`This reservation is in the past (${before.date}); Resy does not allow editing it. Nothing was changed.`);
+      }
+      const previous = editableFields(before);
+
+      // Separate POSTs, as the web app sends them: whether Resy accepts both
+      // fields in one is unknown. Each is attempted whatever happened to the
+      // other, and an error is only recorded — the client also throws on a 2xx
+      // whose body is not JSON, and this endpoint's body shape is unknown, so
+      // the re-read below is what decides.
+      const errors: Partial<Record<EditableField, string>> = {};
+      let firstError: unknown;
+      for (const { field, form } of edits) {
+        try {
+          await client.request<unknown>(
+            'POST',
+            '/2/reservation/special_request',
+            new URLSearchParams({ resy_token: before.resy_token, ...form })
+          );
+        } catch (err) {
+          firstError ??= err;
+          errors[field] = err instanceof Error ? err.message : String(err);
+        }
+      }
+      const everyPostFailed = Object.keys(errors).length === edits.length;
+
+      let after: FoundReservation | undefined;
+      try {
+        after = await findReservation(client, byId);
+      } catch {
+        // Left undefined: every outcome is "unknown".
+      }
+
+      const current = after && editableFields(after);
+      const outcomes: Partial<Record<EditableField, FieldOutcome>> = {};
+      for (const { field, wanted } of edits) {
+        outcomes[field] = !current
+          ? 'unknown'
+          : sameText(current[field], wanted)
+            ? 'updated'
+            : sameText(current[field], previous[field])
+              ? 'not_updated'
+              : 'unknown';
+      }
+      // Nothing got through: surface Resy's (or the auth layer's) own error.
+      if (everyPostFailed && !Object.values(outcomes).includes('updated')) throw firstError;
+
+      const shown = after ?? before;
+      return minifiedResult({
+        resy_token: shown.resy_token,
+        reservation_id: shown.reservation_id,
+        venue_name: shown.venue_name,
+        date: shown.date,
+        time: shown.time,
+        party_size: shown.party_size,
+        ...current,
+        previous,
+        outcomes,
+        ...(Object.keys(errors).length > 0 ? { errors } : {}),
+        ...(current
+          ? {}
+          : {
+              note:
+                'The reservation could not be re-read after the update, so its current values are unknown. ' +
+                'Check resy_list_reservations.',
+            }),
+      });
+    }
+  );
+
+  server.registerTool(
     'resy_book',
     {
       description:
@@ -676,7 +850,8 @@ export function registerReservationTools(
         'this venue on this date (e.g. an earlier call that timed out but went through); pass ' +
         'allow_duplicate:true to book another anyway. ' +
         "Uses the user's default payment method unless payment_method_id is supplied (it must be one of the " +
-        'saved cards from resy_list_payment_methods; the preview names the card by brand and last-4).',
+        'saved cards from resy_list_payment_methods; the preview names the card by brand and last-4). ' +
+        'To add an occasion (e.g. a birthday) or a special request, book first, then call resy_update_reservation.',
       _meta: BOOK_META,
       annotations: {
         ...toolAnnotations({ title: 'Book a Resy reservation', readOnly: false, openWorld: true }),

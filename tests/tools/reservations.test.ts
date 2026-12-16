@@ -10,6 +10,7 @@ import {
   ELICIT_DECLINE,
   restoreEnvAfterEach,
 } from '@chrischall/mcp-utils/test';
+import { servedTools } from '../served.js';
 
 const mockRequest = vi.fn();
 const mockClient = { request: mockRequest } as unknown as ResyClient;
@@ -1491,4 +1492,288 @@ describe('confirmsByToken agrees with requireConfirmationWithFallback', () => {
       });
     }
   }
+});
+
+describe('resy_update_reservation', () => {
+  const PATH = '/2/reservation/special_request';
+  type Reads = { occasion?: string | null; special_request?: string | null };
+  type Args = Record<string, unknown>;
+
+  /**
+   * A fake Resy holding one reservation: the POST writes `description` /
+   * `occasion` the way the web app sends them, and EVERY read mints a new
+   * resy_token (as seen live), so only reservation_id ties two reads together.
+   */
+  function fakeResy(
+    start: Reads = {},
+    opts: {
+      day?: string;
+      onPost?: (body: URLSearchParams, n: number) => 'apply' | 'ignore';
+      onReread?: () => void;
+      rereadReservations?: unknown[];
+    } = {}
+  ) {
+    const state: Reads = { occasion: null, special_request: null, ...start };
+    let reads = 0;
+    let postCount = 0;
+    mockRequest.mockImplementation(async (method: string, path: string, body?: URLSearchParams) => {
+      if (method === 'GET' && path === '/3/user/reservations') {
+        reads++;
+        if (reads > 1) opts.onReread?.();
+        const other = { resy_token: 'rr://other', reservation_id: 7, venue: { id: 2 }, day: '2099-01-01', occasion: 'Business' };
+        const mine = {
+          resy_token: `rr://read-${reads}`,
+          reservation_id: 42,
+          venue: { id: 1 },
+          day: opts.day ?? '2099-12-31',
+          time_slot: '19:30:00',
+          num_seats: 4,
+          ...state,
+        };
+        return {
+          reservations: reads > 1 && opts.rereadReservations ? opts.rereadReservations : [other, mine],
+          venues: { '1': { name: 'The Ordinary' } },
+        };
+      }
+      if (method === 'POST' && path === PATH) {
+        postCount++;
+        if ((opts.onPost?.(body!, postCount) ?? 'apply') === 'apply') {
+          if (body!.has('occasion')) state.occasion = body!.get('occasion');
+          if (body!.has('description')) state.special_request = body!.get('description');
+        }
+        return null;
+      }
+      throw new Error(`unexpected ${method} ${path}`);
+    });
+  }
+
+  const sent = () =>
+    mockRequest.mock.calls
+      .filter(([m]) => m !== 'GET')
+      .map(([m, p, b]) => {
+        expect([m, p]).toEqual(['POST', PATH]);
+        expect(b).toBeInstanceOf(URLSearchParams);
+        return (b as URLSearchParams).toString();
+      });
+
+  async function update(args: Args) {
+    const h = await createTestHarness((server) => registerReservationTools(server, mockClient));
+    try {
+      const result = await h.callTool('resy_update_reservation', args);
+      const text = (result.content[0] as { text: string }).text;
+      return { isError: result.isError === true, text, data: result.isError ? undefined : JSON.parse(text) };
+    } finally {
+      await h.close();
+    }
+  }
+
+  const ID = 42;
+
+  // The ids GET annotation.resy.com/1/tags returned on 2026-12-16.
+  it.each([
+    ['Anniversary', '149470'],
+    ['Birthday', '149474'],
+    ['Business', '149476'],
+    ['Graduation', '149480'],
+  ])('sets the occasion %s with its id, and nothing else', async (occasion, id) => {
+    fakeResy();
+    const { data } = await update({ reservation_id: ID, occasion });
+    expect(sent()).toEqual([`resy_token=rr%3A%2F%2Fread-1&occasion=${occasion}&occasion_id=${id}`]);
+    expect(data).toMatchObject({ occasion, outcomes: { occasion: 'updated' } });
+    expect(data.outcomes).not.toHaveProperty('special_request');
+  });
+
+  it('clears the occasion with empty occasion and occasion_id', async () => {
+    fakeResy({ occasion: 'Birthday' });
+    const { data } = await update({ reservation_id: ID, occasion: 'none' });
+    expect(sent()).toEqual(['resy_token=rr%3A%2F%2Fread-1&occasion=&occasion_id=']);
+    expect(data).toMatchObject({ occasion: null, previous: { occasion: 'Birthday' }, outcomes: { occasion: 'updated' } });
+  });
+
+  it('sets the special request as `description`, and nothing else', async () => {
+    fakeResy({ occasion: 'Birthday', special_request: 'booth' });
+    const { data } = await update({ reservation_id: ID, special_request: 'window seat & cake' });
+    expect(sent()).toEqual(['resy_token=rr%3A%2F%2Fread-1&description=window+seat+%26+cake']);
+    expect(data).toMatchObject({
+      occasion: 'Birthday',
+      special_request: 'window seat & cake',
+      previous: { occasion: 'Birthday', special_request: 'booth' },
+      outcomes: { special_request: 'updated' },
+    });
+    expect(data.outcomes).not.toHaveProperty('occasion');
+  });
+
+  it('clears the special request with an empty description', async () => {
+    fakeResy({ special_request: 'booth' });
+    const { data } = await update({ reservation_id: ID, special_request: '' });
+    expect(sent()).toEqual(['resy_token=rr%3A%2F%2Fread-1&description=']);
+    expect(data).toMatchObject({ special_request: null, outcomes: { special_request: 'updated' } });
+  });
+
+  it('sends both fields as two separate POSTs', async () => {
+    fakeResy();
+    const { data } = await update({ reservation_id: ID, occasion: 'Birthday', special_request: 'cake' });
+    expect(sent()).toEqual([
+      'resy_token=rr%3A%2F%2Fread-1&occasion=Birthday&occasion_id=149474',
+      'resy_token=rr%3A%2F%2Fread-1&description=cake',
+    ]);
+    expect(data.outcomes).toEqual({ occasion: 'updated', special_request: 'updated' });
+  });
+
+  it('works after a list whose resy_token Resy has already replaced (every read mints a new one)', async () => {
+    fakeResy();
+    const h = await createTestHarness((server) => registerReservationTools(server, mockClient));
+    const listed = JSON.parse(((await h.callTool('resy_list_reservations', {})).content[0] as { text: string }).text);
+    await h.close();
+    const mine = listed.find((r: { reservation_id: number }) => r.reservation_id === ID);
+    expect(mine.resy_token).toBe('rr://read-1');
+    const { data } = await update({ reservation_id: mine.reservation_id, occasion: 'Birthday' });
+    // Written with the token from the tool's own read, not the listed one.
+    expect(sent()).toEqual(['resy_token=rr%3A%2F%2Fread-2&occasion=Birthday&occasion_id=149474']);
+    expect(data.outcomes.occasion).toBe('updated');
+  });
+
+  it('matches the re-read on reservation_id and returns the new token', async () => {
+    fakeResy();
+    const { data } = await update({ reservation_id: ID, occasion: 'Birthday' });
+    expect(data).toMatchObject({ resy_token: 'rr://read-2', reservation_id: 42, venue_name: 'The Ordinary', time: '19:30' });
+    expect(data.outcomes.occasion).toBe('updated');
+  });
+
+  describe('sends no POST', () => {
+    it('with neither field', async () => {
+      fakeResy();
+      const r = await update({ reservation_id: ID });
+      expect(r.isError).toBe(true);
+      expect(r.text).toMatch(/occasion.*special_request/);
+      expect(mockRequest).not.toHaveBeenCalled();
+    });
+
+    it('for an occasion Resy does not offer', async () => {
+      fakeResy();
+      expect((await update({ reservation_id: ID, occasion: 'Date Night' })).isError).toBe(true);
+      expect(mockRequest).not.toHaveBeenCalled();
+    });
+
+    it('for an unknown reservation_id, pointing at the list', async () => {
+      fakeResy();
+      const r = await update({ reservation_id: 999, occasion: 'Birthday' });
+      expect(r.isError).toBe(true);
+      expect(r.text).toMatch(/not found.*resy_list_reservations/i);
+      expect(sent()).toEqual([]);
+    });
+
+    it('for a past reservation', async () => {
+      fakeResy({}, { day: '2000-01-01' });
+      const r = await update({ reservation_id: ID, occasion: 'Birthday' });
+      expect(r.isError).toBe(true);
+      expect(r.text).toMatch(/past/);
+      expect(sent()).toEqual([]);
+    });
+  });
+
+  it('reports not_updated when a 2xx left the value unchanged', async () => {
+    fakeResy({ occasion: 'Business' }, { onPost: () => 'ignore' });
+    const { data } = await update({ reservation_id: ID, occasion: 'Birthday' });
+    expect(data).toMatchObject({ occasion: 'Business', outcomes: { occasion: 'not_updated' } });
+  });
+
+  it('reports unknown when the value reads back as neither the old nor the requested one', async () => {
+    fakeResy({ special_request: 'booth' }, {
+      onPost: (body) => { body.set('description', 'window se'); return 'apply'; },
+    });
+    const { data } = await update({ reservation_id: ID, special_request: 'window seat' });
+    expect(data).toMatchObject({ special_request: 'window se', outcomes: { special_request: 'unknown' } });
+  });
+
+  it('ignores surrounding whitespace and line-ending differences when comparing', async () => {
+    fakeResy({}, {
+      onPost: (body) => { body.set('description', 'a\r\nb'); return 'apply'; },
+    });
+    const { data } = await update({ reservation_id: ID, special_request: ' a\nb ' });
+    expect(data.outcomes.special_request).toBe('updated');
+  });
+
+  describe('reports unknown, without claiming current values,', () => {
+    it.each<[string, Parameters<typeof fakeResy>[1]]>([
+      ['when the re-read fails', { onReread: () => { throw new Error('boom'); } }],
+      ['when the reservation is missing from the re-read', { rereadReservations: [] }],
+    ])('%s', async (_label, opts) => {
+      fakeResy({ occasion: 'Business' }, opts);
+      const { data } = await update({ reservation_id: ID, occasion: 'Birthday', special_request: 'cake' });
+      expect(data.outcomes).toEqual({ occasion: 'unknown', special_request: 'unknown' });
+      expect(data.previous).toEqual({ occasion: 'Business', special_request: null });
+      expect(data).not.toHaveProperty('occasion');
+      expect(data).not.toHaveProperty('special_request');
+      expect(data.note).toMatch(/resy_list_reservations/);
+    });
+  });
+
+  it('reports each field accurately when the second POST fails after the first succeeds', async () => {
+    fakeResy({ special_request: 'booth' }, {
+      onPost: (_b, n) => { if (n === 2) throw new Error('Resy 400'); return 'apply'; },
+    });
+    const { isError, data } = await update({ reservation_id: ID, occasion: 'Birthday', special_request: 'cake' });
+    expect(isError).toBe(false);
+    expect(data).toMatchObject({
+      occasion: 'Birthday',
+      special_request: 'booth',
+      outcomes: { occasion: 'updated', special_request: 'not_updated' },
+      errors: { special_request: 'Resy 400' },
+    });
+    expect(data.errors).not.toHaveProperty('occasion');
+  });
+
+  it('still sends the second field when the first fails', async () => {
+    fakeResy({}, { onPost: (_b, n) => { if (n === 1) throw new Error('Resy 400'); return 'apply'; } });
+    const { data } = await update({ reservation_id: ID, occasion: 'Birthday', special_request: 'cake' });
+    expect(data.outcomes).toEqual({ occasion: 'not_updated', special_request: 'updated' });
+  });
+
+  it('believes the re-read over a POST error (e.g. a 2xx with a non-JSON body)', async () => {
+    let wrote: URLSearchParams | undefined;
+    fakeResy({}, { onPost: (b) => { wrote = b; return 'apply'; } });
+    const impl = mockRequest.getMockImplementation()!;
+    mockRequest.mockImplementation(async (...args: unknown[]) => {
+      const out = await impl(...args);
+      if (args[0] === 'POST') throw new Error('Resy returned a non-JSON response');
+      return out;
+    });
+    const { data } = await update({ reservation_id: ID, occasion: 'Birthday' });
+    expect(wrote?.get('occasion')).toBe('Birthday');
+    expect(data.outcomes).toEqual({ occasion: 'updated' });
+  });
+
+  it('surfaces the original error when every POST failed and nothing changed', async () => {
+    fakeResy({}, { onPost: () => { throw new Error('Resy 403 blocked'); } });
+    const r = await update({ reservation_id: ID, occasion: 'Birthday' });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain('Resy 403 blocked');
+  });
+
+  it.each([null, '', 'null'])('treats an occasion reading back as %j as unset', async (unset) => {
+    fakeResy({ occasion: unset, special_request: '' });
+    const { data } = await update({ reservation_id: ID, occasion: 'Birthday' });
+    expect(data.previous).toEqual({ occasion: null, special_request: null });
+  });
+
+  it('counts a clear that reads back as the string "null" as updated', async () => {
+    fakeResy({ occasion: 'Birthday' }, {
+      onPost: (body) => { body.set('occasion', 'null'); return 'apply'; },
+    });
+    const { data } = await update({ reservation_id: ID, occasion: 'none' });
+    expect(data).toMatchObject({ occasion: null, outcomes: { occasion: 'updated' } });
+  });
+
+  it('is an ungated, non-destructive write, and resy_book points at it', async () => {
+    const tools = await servedTools();
+    const tool = tools.find((t) => t.name === 'resy_update_reservation')!;
+    expect(tool.annotations).toMatchObject({ readOnlyHint: false, openWorldHint: true, destructiveHint: false });
+    expect((tool.inputSchema as { properties: object }).properties).not.toHaveProperty('confirmToken');
+    const book = tools.find((t) => t.name === 'resy_book')!;
+    expect(book.description).toContain('resy_update_reservation');
+    const props = (book.inputSchema as { properties: object }).properties;
+    expect(props).not.toHaveProperty('occasion');
+    expect(props).not.toHaveProperty('special_request');
+  });
 });

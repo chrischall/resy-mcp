@@ -144,6 +144,10 @@
       "description": "Cancel a reservation by resy_token"
     },
     {
+      "name": "resy_update_reservation",
+      "description": "Set or clear the occasion and special request on a reservation"
+    },
+    {
       "name": "resy_list_favorites",
       "description": "List favorited venues"
     },

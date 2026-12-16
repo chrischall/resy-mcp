@@ -20,6 +20,7 @@ Resy reservation management as an MCP server for Claude — search restaurants, 
 | `resy_book` | Book a reservation (composite: find → details → book) |
 | `resy_list_reservations` | Upcoming / past reservations |
 | `resy_cancel` | Cancel by `resy_token` |
+| `resy_update_reservation` | Set or clear the occasion and/or special request on an upcoming reservation |
 | `resy_list_favorites` | Favorited venues |
 | `resy_add_favorite` / `resy_remove_favorite` | Manage favorites |
 | `resy_list_notify` | Priority Notify subscriptions |

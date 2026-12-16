@@ -29,6 +29,7 @@ const EXPECTED_BY_INTENT: Record<string, string[]> = {
     'resy_cancel',
     'resy_remove_favorite',
     'resy_remove_notify',
+    'resy_update_reservation',
   ],
 };
 
