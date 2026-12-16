@@ -29,7 +29,7 @@ Any remaining args are forwarded straight to curl — use one `--data-urlencode 
 per form field for POST bodies (curl sets `Content-Type: application/x-www-form-urlencoded`
 automatically once any `--data*` flag is present). `--data-urlencode` percent-encodes each
 value the same way `src/client.ts`'s `URLSearchParams` does on the wire, so tokens like
-`book_token`/`resy_token` (which can contain `rr://`, `:`, `&`, `=`) survive intact instead of
+`book_token`/`resy_token` (which can contain `|`, `:`, `&`, `=`) survive intact instead of
 corrupting the body when interpolated raw into a single `--data` string.
 
 Endpoints match the tool set in `src/tools/*.ts` of the resy-mcp repo
@@ -142,9 +142,9 @@ editing a past reservation. The ids come from
 `GET https://annotation.resy.com/1/tags` (`category_id` 2, `group_id` 6), which
 needs a signed-in user.
 
-`src/tools/reservations.ts`. The `resy_token` looks like `rr://...` and
-is what `resy_list_reservations`/`resy_book` return; it's what `/3/cancel`
-takes. `/3/details`' `config_id` param is confusingly named — it's the
+`src/tools/reservations.ts`. `/3/cancel` takes a `resy_token`, an
+opaque string that is new on every list call: take it from a fresh list,
+picking the reservation by `reservation_id`. `/3/details`' `config_id` param is confusingly named — it's the
 `config_token` from find-slots, not a venue config id.
 
 ## Favorites — `resy_list_favorites`, `resy_add_favorite`, `resy_remove_favorite`

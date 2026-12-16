@@ -141,7 +141,7 @@
     },
     {
       "name": "resy_cancel",
-      "description": "Cancel a reservation by resy_token"
+      "description": "Cancel a reservation by reservation_id"
     },
     {
       "name": "resy_update_reservation",
