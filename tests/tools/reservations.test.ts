@@ -291,14 +291,18 @@ describe('reservation tools (list/cancel)', () => {
       venues: { '1': { name: 'The Ordinary' } },
     };
 
-    /** Route GET /3/user/reservations and POST /3/cancel by path. */
+    /** Route GET /3/user/reservations and POST /3/cancel by path. Every read
+     *  mints new resy_tokens, as Resy does (seen live 2026-12-16). */
     function routeCancel(
       listing: unknown | (() => unknown),
       cancelResponse: Record<string, unknown> | null = { ok: true, status: 'cancelled', refund: 0 }
     ) {
+      let reads = 0;
       mockRequest.mockImplementation(async (method: string, path: string) => {
         if (method === 'GET' && path === '/3/user/reservations') {
-          return typeof listing === 'function' ? (listing as () => unknown)() : listing;
+          const data = (typeof listing === 'function' ? (listing as () => unknown)() : listing) as typeof LISTING;
+          reads++;
+          return { ...data, reservations: data.reservations.map((x) => ({ ...x, resy_token: `tok-${reads}` })) };
         }
         if (method === 'GET' && path === '/2/user') return { em_address: 'diner@example.com' };
         if (method === 'POST' && path === '/3/cancel') return cancelResponse;
@@ -308,12 +312,13 @@ describe('reservation tools (list/cancel)', () => {
 
     it('phase 2 with the confirmToken POSTs /3/cancel form-encoded with resy_token, exactly once', async () => {
       routeCancel(LISTING);
-      const { result } = await confirmed('resy_cancel', { resy_token: 'rr://abc' });
+      const { result } = await confirmed('resy_cancel', { reservation_id: 42 });
 
       expect(posts('/3/cancel')).toHaveLength(1);
       const [, , body] = posts('/3/cancel')[0];
       expect(body).toBeInstanceOf(URLSearchParams);
-      expect((body as URLSearchParams).get('resy_token')).toBe('rr://abc');
+      // The token from the confirm call's own read, not the preview's.
+      expect((body as URLSearchParams).toString()).toBe('resy_token=tok-2');
 
       expect(result.isError).toBeFalsy();
       const text = (result.content[0] as { text: string }).text;
@@ -323,7 +328,7 @@ describe('reservation tools (list/cancel)', () => {
 
     it('reports cancelled=false when Resy returns an explicit failure body', async () => {
       routeCancel(LISTING, { ok: false, error: 'past deadline' });
-      const { result } = await confirmed('resy_cancel', { resy_token: 'rr://abc' });
+      const { result } = await confirmed('resy_cancel', { reservation_id: 42 });
       const text = (result.content[0] as { text: string }).text;
       expect(text).toContain('"cancelled":false');
       expect(parse(result).outcome).toBe('not_cancelled');
@@ -332,7 +337,7 @@ describe('reservation tools (list/cancel)', () => {
 
     it('reports cancelled=false on a fail-shaped status string', async () => {
       routeCancel(LISTING, { status: 'failed' });
-      const { result } = await confirmed('resy_cancel', { resy_token: 'rr://abc' });
+      const { result } = await confirmed('resy_cancel', { reservation_id: 42 });
       const text = (result.content[0] as { text: string }).text;
       expect(text).toContain('"cancelled":false');
     });
@@ -348,7 +353,7 @@ describe('reservation tools (list/cancel)', () => {
 
       it('an empty body with the reservation gone afterwards is cancelled:true (no crash)', async () => {
         routeCancel(listingThen(() => ({ reservations: [], venues: {} })), null);
-        const { result } = await confirmed('resy_cancel', { resy_token: 'rr://abc' });
+        const { result } = await confirmed('resy_cancel', { reservation_id: 42 });
         expect(result.isError).toBeFalsy();
         const parsed = parse(result);
         expect(parsed.cancelled).toBe(true);
@@ -358,7 +363,7 @@ describe('reservation tools (list/cancel)', () => {
 
       it('a soft failure Resy did not flag, with the reservation still listed, is cancelled:false', async () => {
         routeCancel(listingThen(() => LISTING), { message: 'past cancellation window' });
-        const { result } = await confirmed('resy_cancel', { resy_token: 'rr://abc' });
+        const { result } = await confirmed('resy_cancel', { reservation_id: 42 });
         const parsed = parse(result);
         expect(parsed.cancelled).toBe(false);
         expect(parsed.outcome).toBe('not_cancelled');
@@ -372,21 +377,13 @@ describe('reservation tools (list/cancel)', () => {
           }),
           {}
         );
-        const { result } = await confirmed('resy_cancel', { resy_token: 'rr://abc' });
+        const { result } = await confirmed('resy_cancel', { reservation_id: 42 });
         const parsed = parse(result);
         // `cancelled` stays a strict boolean (the pre-1.3.3 contract); the
         // unknown case is carried by `outcome` + `note`, never by null.
         expect(parsed.cancelled).toBe(false);
         expect(parsed.outcome).toBe('unknown');
         expect(parsed.note).toMatch(/resy_list_reservations/);
-      });
-
-      it('reports the outcome as unknown when the token was never in the list', async () => {
-        routeCancel({ reservations: [], venues: {} }, {});
-        const { result } = await confirmed('resy_cancel', { resy_token: 'rr://ghost' });
-        const parsed = parse(result);
-        expect(parsed.cancelled).toBe(false);
-        expect(parsed.outcome).toBe('unknown');
       });
     });
 
@@ -397,7 +394,7 @@ describe('reservation tools (list/cancel)', () => {
         if (method === 'POST' && path === '/3/cancel') return { ok: true, status: 'cancelled' };
         throw new Error(`unexpected ${method} ${path}`);
       });
-      const { first, result } = await confirmed('resy_cancel', { resy_token: 'rr://abc' });
+      const { first, result } = await confirmed('resy_cancel', { reservation_id: 42 });
       expect(first.preview.account).toBeUndefined();
       expect(result.isError).toBeFalsy();
       expect(posts('/3/cancel')).toHaveLength(1);
@@ -405,7 +402,7 @@ describe('reservation tools (list/cancel)', () => {
 
     it('phase 1 returns confirmation-required with the preview and makes NO /3/cancel call', async () => {
       routeCancel(LISTING);
-      const parsed = parse(await harness.callTool('resy_cancel', { resy_token: 'rr://abc' }));
+      const parsed = parse(await harness.callTool('resy_cancel', { reservation_id: 42 }));
 
       // Only reads happened — never POST /3/cancel.
       expect(mockRequest.mock.calls.every((c) => c[0] === 'GET')).toBe(true);
@@ -416,7 +413,7 @@ describe('reservation tools (list/cancel)', () => {
       expect(parsed.status).toBe('confirmation-required');
       expect(parsed.action).toBe('resy.cancel');
       expect(parsed.preview.cancelled).toBe(false);
-      expect(parsed.preview.resy_token).toBe('rr://abc');
+      expect(parsed.preview.reservation_id).toBe(42);
       expect(parsed.preview.venue_name).toBe('The Ordinary');
       expect(parsed.preview.date).toBe('2099-12-31');
       expect(parsed.preview.time).toBe('19:30');
@@ -426,21 +423,20 @@ describe('reservation tools (list/cancel)', () => {
       expect(parsed.preview.note).toMatch(/cancellation fee of 25/i);
     });
 
-    it('phase 1 still previews (no crash) when the resy_token is not found, and phase 2 attempts the cancel anyway', async () => {
-      routeCancel({ reservations: [], venues: {} });
-      const { first } = await confirmed('resy_cancel', { resy_token: 'rr://ghost' });
-      expect(first.preview.cancelled).toBe(false);
-      expect(first.preview.note).toMatch(/not found/i);
-      expect(first.preview).not.toHaveProperty('venue_name');
-      expect(posts('/3/cancel')).toHaveLength(1);
+    it('refuses an unknown reservation_id without asking or cancelling', async () => {
+      routeCancel(LISTING);
+      const result = await harness.callTool('resy_cancel', { reservation_id: 999 });
+      expect(result.isError).toBe(true);
+      expect((result.content[0] as { text: string }).text).toMatch(/999 was not found.*resy_list_reservations/);
+      expect(posts('/3/cancel')).toHaveLength(0);
     });
 
     it('replaying a used confirmToken is refused as TOKEN_REUSED and cancels nothing more', async () => {
       routeCancel(LISTING);
-      const { first } = await confirmed('resy_cancel', { resy_token: 'rr://abc' });
+      const { first } = await confirmed('resy_cancel', { reservation_id: 42 });
       expect(posts('/3/cancel')).toHaveLength(1);
 
-      const replay = await harness.callTool('resy_cancel', { resy_token: 'rr://abc', confirmToken: first.confirmToken });
+      const replay = await harness.callTool('resy_cancel', { reservation_id: 42, confirmToken: first.confirmToken });
       expect(replay.isError).toBe(true);
       expect(parse(replay).error).toBe('TOKEN_REUSED');
       expect(posts('/3/cancel')).toHaveLength(1);
@@ -452,11 +448,11 @@ describe('reservation tools (list/cancel)', () => {
         ...LISTING,
         reservations: [{ ...LISTING.reservations[0], cancellation: { allowed: true, fee } }],
       }));
-      const first = parse(await harness.callTool('resy_cancel', { resy_token: 'rr://abc' }));
+      const first = parse(await harness.callTool('resy_cancel', { reservation_id: 42 }));
       expect(first.preview).not.toHaveProperty('cancellation_fee');
 
       fee = { amount: 50, applies: true };
-      const second = await harness.callTool('resy_cancel', { resy_token: 'rr://abc', confirmToken: first.confirmToken });
+      const second = await harness.callTool('resy_cancel', { reservation_id: 42, confirmToken: first.confirmToken });
       expect(second.isError).toBe(true);
       const parsed = parse(second);
       expect(parsed.error).toBe('DRAFT_CHANGED');
@@ -468,7 +464,7 @@ describe('reservation tools (list/cancel)', () => {
       routeCancel(LISTING);
       const h = await promptingHarness('accept');
       try {
-        const result = await h.callTool('resy_cancel', { resy_token: 'rr://abc' });
+        const result = await h.callTool('resy_cancel', { reservation_id: 42 });
         expect(result.isError).toBeFalsy();
         expect(posts('/3/cancel')).toHaveLength(1);
       } finally {
@@ -494,7 +490,7 @@ describe('reservation tools (list/cancel)', () => {
         },
       });
       try {
-        await h.callTool('resy_cancel', { resy_token: 'rr://abc' });
+        await h.callTool('resy_cancel', { reservation_id: 42 });
         expect(shown).toHaveLength(2);
         expect(shown[0]).not.toContain('50');
         expect(shown[1]).toContain('50');
@@ -508,7 +504,7 @@ describe('reservation tools (list/cancel)', () => {
       routeCancel(LISTING);
       const h = await promptingHarness('decline');
       try {
-        await h.callTool('resy_cancel', { resy_token: 'rr://abc' });
+        await h.callTool('resy_cancel', { reservation_id: 42 });
         expect(posts('/3/cancel')).toHaveLength(0);
       } finally {
         await h.close();
@@ -518,7 +514,7 @@ describe('reservation tools (list/cancel)', () => {
     it('MCP_CONFIRM_MODE=refuse refuses on a client that cannot be prompted, and cancels nothing', async () => {
       process.env.MCP_CONFIRM_MODE = 'refuse';
       routeCancel(LISTING);
-      const parsed = parse(await harness.callTool('resy_cancel', { resy_token: 'rr://abc' }));
+      const parsed = parse(await harness.callTool('resy_cancel', { reservation_id: 42 }));
       expect(parsed.reason).toBe('confirmation-unsupported');
       expect(posts('/3/cancel')).toHaveLength(0);
     });

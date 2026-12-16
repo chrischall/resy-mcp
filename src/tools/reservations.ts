@@ -408,27 +408,20 @@ function accountLabel(user: ResyUserSummary): string | undefined {
   return typeof user.em_address === 'string' && user.em_address !== '' ? user.em_address : undefined;
 }
 
-/**
- * Look up a single reservation by its `resy_token` so `resy_cancel` can show
- * WHAT it's about to cancel (venue, date, time, party size, any cancellation
- * fee) in its confirmation preview. Read-only; returns `undefined` when the token
- * isn't found in the user's reservation list.
- */
-async function findReservationByToken(
-  client: ResyClient,
-  resyToken: string
-): Promise<FoundReservation | undefined> {
-  return findReservation(client, (r) => r.resy_token === resyToken);
-}
-
 type FoundReservation = ReturnType<typeof formatReservation>;
 
+/**
+ * One reservation from the user's list, by `reservation_id` — never by
+ * `resy_token`: Resy mints a new token on every read, so one from an earlier
+ * read never matches. A write uses the token this read returns. Read-only;
+ * `undefined` when the id is not in the list.
+ */
 async function findReservation(
   client: ResyClient,
-  matches: (r: RawReservation) => boolean
+  reservationId: number
 ): Promise<FoundReservation | undefined> {
   const data = await client.request<ReservationsResponse>('GET', '/3/user/reservations');
-  const match = (data.reservations ?? []).find(matches);
+  const match = (data.reservations ?? []).find((r) => r.reservation_id === reservationId);
   return match ? formatReservation(match, data.venues ?? {}) : undefined;
 }
 
@@ -504,6 +497,19 @@ export function confirmsByToken(ctx: unknown, gateOptions: { tokenFallback?: unk
   return gateOptions.tokenFallback !== undefined && callerAcceptsFormElicitation(ctx) === false;
 }
 
+const reservationIdArg = z
+  .number()
+  .int()
+  .positive()
+  .describe('From resy_list_reservations or resy_book. (Not the resy_token, which changes on every read.)');
+
+function reservationNotFound(reservationId: number): Error {
+  return new Error(
+    `Reservation ${reservationId} was not found; nothing was changed. ` +
+      'Take the reservation_id from resy_list_reservations.'
+  );
+}
+
 // ─── tool registrations ───────────────────────────────────────────────
 
 export function registerReservationTools(
@@ -514,7 +520,7 @@ export function registerReservationTools(
     'resy_list_reservations',
     {
       description:
-        "List the user's Resy reservations. Defaults to upcoming; pass scope=\"past\" or \"all\" to broaden. Each result includes the resy_token needed for cancellation and the reservation_id that resy_update_reservation takes, plus occasion/special_request/cancellability.",
+        "List the user's Resy reservations. Defaults to upcoming; pass scope=\"past\" or \"all\" to broaden. Each result includes the reservation_id that resy_cancel and resy_update_reservation take, plus occasion/special_request/cancellability.",
       _meta: RESERVATIONS_META,
       annotations: { readOnlyHint: true, openWorldHint: true },
       inputSchema: z.object({
@@ -551,7 +557,7 @@ export function registerReservationTools(
     'resy_cancel',
     {
       description:
-        'Cancel a Resy reservation by its resy_token (the rr://... identifier returned from resy_book or resy_list_reservations). ' +
+        'Cancel a Resy reservation by its reservation_id (from resy_list_reservations or resy_book). ' +
         'The confirmation preview shows the Resy account, venue, date, time, party size, and any cancellation fee. ' +
         CONFIRM_FLOW +
         ' Once confirmed, the result carries `cancelled` (boolean: true only when the cancellation is confirmed) and ' +
@@ -563,15 +569,16 @@ export function registerReservationTools(
         destructiveHint: true,
       },
       inputSchema: z.object({
-        resy_token: z.string().describe('rr://... reservation identifier'),
+        reservation_id: reservationIdArg,
         confirmToken: confirmTokenParam,
       }),
     },
-    async ({ resy_token, confirmToken }, ctx) => {
+    async ({ reservation_id, confirmToken }, ctx) => {
       // Look up (read-only) what would be cancelled, on EVERY call: it is the
       // preview the user confirms, and re-reading it on the token phase means a
       // change in between (a fee appearing) is refused as DRAFT_CHANGED.
-      const info = await findReservationByToken(client, resy_token);
+      const info = await findReservation(client, reservation_id);
+      if (!info) throw reservationNotFound(reservation_id);
       // The account label is informational, so a failed /2/user read leaves it
       // out rather than failing the cancel (the confirm phase included).
       const account = await client
@@ -580,29 +587,23 @@ export function registerReservationTools(
       const preview = {
         preview: true,
         cancelled: false,
-        note: info
-          ? `Nothing has been cancelled yet.${
-              info.cancellation_fee !== undefined
-                ? ` A cancellation fee of ${info.cancellation_fee} applies.`
-                : ''
-            }`
-          : 'Nothing has been cancelled yet. This resy_token was not found in your reservation list; confirming attempts the cancellation anyway.',
-        resy_token,
+        note:
+          'Nothing has been cancelled yet.' +
+          (info.cancellation_fee !== undefined
+            ? ` A cancellation fee of ${info.cancellation_fee} applies.`
+            : ''),
+        reservation_id,
         ...(account ? { account } : {}),
-        ...(info
-          ? {
-              venue_name: info.venue_name,
-              date: info.date,
-              time: info.time,
-              party_size: info.party_size,
-              cancellable: info.cancellable,
-              ...(info.cancellation_fee !== undefined
-                ? { cancellation_fee: info.cancellation_fee }
-                : {}),
-            }
-          : {}),
+        venue_name: info.venue_name,
+        date: info.date,
+        time: info.time,
+        party_size: info.party_size,
+        cancellable: info.cancellable,
+        ...(info.cancellation_fee !== undefined ? { cancellation_fee: info.cancellation_fee } : {}),
       };
-      // The shared confirm kit: binds the POST it will send, the reservation
+      // The shared confirm kit: binds the POST it will send (naming the
+      // reservation by id, because the resy_token in the real body is new on
+      // every read and would make every confirm DRAFT_CHANGED), the reservation
       // as just read (so a fee appearing in between is DRAFT_CHANGED) and the
       // preview shown — on BOTH rails, so an accepted prompt is tied to this
       // reservation as shown too (fleet-audit#1104).
@@ -612,26 +613,24 @@ export function registerReservationTools(
         summary: 'Cancel this Resy reservation',
         message: 'Review and confirm this cancellation:',
         account: undefined,
-        target: resy_token,
-        request: { method: 'POST', path: '/3/cancel', body: { resy_token } },
+        target: String(reservation_id),
+        request: { method: 'POST', path: '/3/cancel', body: { reservation_id } },
         payload: {
-          reservation: info
-            ? {
-                venue_id: info.venue_id,
-                date: info.date,
-                time: info.time,
-                party_size: info.party_size,
-                cancellable: info.cancellable,
-                cancellation_fee: info.cancellation_fee,
-              }
-            : null,
+          reservation: {
+            venue_id: info.venue_id,
+            date: info.date,
+            time: info.time,
+            party_size: info.party_size,
+            cancellable: info.cancellable,
+            cancellation_fee: info.cancellation_fee,
+          },
         },
         preview,
         confirmToken,
       });
       if (gate) return gate;
 
-      const body = new URLSearchParams({ resy_token });
+      const body = new URLSearchParams({ resy_token: info.resy_token });
       const raw = await client.request<Record<string, unknown> | null>(
         'POST',
         '/3/cancel',
@@ -672,10 +671,9 @@ export function registerReservationTools(
             'Check resy_list_reservations before retrying.',
           raw,
         });
-      if (!info) return unknown('this resy_token was not in your reservation list beforehand');
       let stillListed: boolean;
       try {
-        stillListed = (await findReservationByToken(client, resy_token)) !== undefined;
+        stillListed = (await findReservation(client, reservation_id)) !== undefined;
       } catch {
         return unknown('re-reading your reservations to check failed');
       }
@@ -711,11 +709,7 @@ export function registerReservationTools(
         openWorld: true,
       }),
       inputSchema: z.object({
-        reservation_id: z
-          .number()
-          .int()
-          .positive()
-          .describe('From resy_list_reservations or resy_book. (Not the resy_token, which changes on every read.)'),
+        reservation_id: reservationIdArg,
         occasion: z
           .enum(['Anniversary', 'Birthday', 'Business', 'Graduation', 'none'])
           .optional()
@@ -745,17 +739,8 @@ export function registerReservationTools(
         throw new Error('Nothing to update: pass occasion, special_request, or both.');
       }
 
-      // By reservation_id: Resy mints a new resy_token on every read, so one the
-      // caller got from an earlier list never matches. The writes use the token
-      // this read returns.
-      const byId = (r: RawReservation) => r.reservation_id === reservation_id;
-      const before = await findReservation(client, byId);
-      if (!before) {
-        throw new Error(
-          `Reservation ${reservation_id} was not found; nothing was changed. ` +
-            'Take the reservation_id from resy_list_reservations.'
-        );
-      }
+      const before = await findReservation(client, reservation_id);
+      if (!before) throw reservationNotFound(reservation_id);
       if (before.date && before.date < upcomingBoundaryYMD()) {
         throw new Error(`This reservation is in the past (${before.date}); Resy does not allow editing it. Nothing was changed.`);
       }
@@ -784,7 +769,7 @@ export function registerReservationTools(
 
       let after: FoundReservation | undefined;
       try {
-        after = await findReservation(client, byId);
+        after = await findReservation(client, reservation_id);
       } catch {
         // Left undefined: every outcome is "unknown".
       }
