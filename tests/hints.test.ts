@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { createTestHarness, expectMintHintContract, mintHintReport } from '@chrischall/mcp-utils/test';
+import {
+  createTestHarness,
+  expectCanonicalReadContract,
+  expectMintHintContract,
+  mintHintReport,
+} from '@chrischall/mcp-utils/test';
 import type { ResyClient } from '../src/client.js';
 import { registerAll, servedTools } from './served.js';
 
@@ -57,16 +62,22 @@ describe('_meta.mint on tools/list', () => {
     expect(report.canonical).toEqual(['resy_list_reservations']);
   });
 
-  it('the reservations read is the canonical whats-on, with no subject (one account) and no range', async () => {
+  it('the reservations read is the canonical whats-on, with no subject (one account) and a date range', async () => {
     const t = (await servedTools()).find((x) => x.name === 'resy_list_reservations')!;
     expect(t._meta?.mint).toEqual({
       domain: 'food',
       intent: 'whats-on',
       canonical: true,
+      when: { start: 'start', end: 'end' },
       aliases: ['reservation', 'reservations', 'dinner', 'restaurant', 'table', 'booking', 'eating out'],
     });
     const view = (t.inputSchema as { properties?: Record<string, { enum?: unknown[] }> }).properties?.view;
     expect(view?.enum).toEqual(['full', 'brief']);
+  });
+
+  it('records a decision for every canonical read', async () => {
+    // Ranged: every reservation has a day, so "this week" is a real question.
+    expectCanonicalReadContract(await servedTools(), { resy_list_reservations: 'ranged' });
   });
 });
 
@@ -194,5 +205,102 @@ describe('resy_list_reservations view: brief', () => {
     const result = await h.callTool('resy_list_reservations', {});
     await h.close();
     expect(JSON.parse((result.content[0] as { text: string }).text)[0].venue_name).toBe('Test Bistro');
+  });
+});
+
+describe('resy_list_reservations date range', () => {
+  const VENUES = { '1': { name: 'Test Bistro' } };
+  const rez = (reservation_id: number, day?: string) => ({
+    resy_token: `rr://${reservation_id}`,
+    reservation_id,
+    venue: { id: 1 },
+    ...(day === undefined ? {} : { day }),
+    time_slot: '19:30:00',
+    num_seats: 2,
+  });
+  const line = (day: string, status = 'booked') => `Test Bistro 19:30, party of 2 — ${day}T19:30 — ${status}`;
+
+  async function call(reservations: unknown[], args: Record<string, unknown>) {
+    request.mockResolvedValue({ reservations, venues: VENUES });
+    const h = await harness();
+    const result = await h.callTool('resy_list_reservations', args);
+    await h.close();
+    return result;
+  }
+  async function data(reservations: unknown[], args: Record<string, unknown>): Promise<string[]> {
+    const result = await call(reservations, { view: 'brief', ...args });
+    return JSON.parse((result.content[0] as { text: string }).text).data;
+  }
+  async function ids(reservations: unknown[], args: Record<string, unknown>): Promise<number[]> {
+    const result = await call(reservations, args);
+    return JSON.parse((result.content[0] as { text: string }).text).map(
+      (r: { reservation_id: number }) => r.reservation_id,
+    );
+  }
+
+  const WEEK = [rez(1, '2099-06-07'), rez(2, '2099-06-08'), rez(3, '2099-06-10'), rez(4, '2099-06-14'), rez(5, '2099-06-15')];
+
+  it('keeps both inclusive ends and drops the day either side', async () => {
+    expect(await data(WEEK, { start: '2099-06-08', end: '2099-06-14' })).toEqual([
+      line('2099-06-08'),
+      line('2099-06-10'),
+      line('2099-06-14'),
+    ]);
+  });
+
+  it('answers a single day, and leaves an omitted end open', async () => {
+    expect(await data(WEEK, { start: '2099-06-10', end: '2099-06-10' })).toEqual([line('2099-06-10')]);
+    expect(await data(WEEK, { start: '2099-06-14' })).toEqual([line('2099-06-14'), line('2099-06-15')]);
+    expect(await data(WEEK, { end: '2099-06-08' })).toEqual([line('2099-06-07'), line('2099-06-08')]);
+  });
+
+  it('says "-- none" when nothing falls in the range', async () => {
+    expect(await data(WEEK, { start: '2099-07-01', end: '2099-07-31' })).toEqual(['-- none']);
+  });
+
+  it('filters the full view the same way, and asks Resy for nothing new', async () => {
+    expect(await ids(WEEK, { start: '2099-06-08', end: '2099-06-14' })).toEqual([2, 3, 4]);
+    expect(request.mock.calls).toEqual([['GET', '/3/user/reservations']]);
+  });
+
+  it('a range reaches past days by itself; an explicit scope still narrows it', async () => {
+    const rows = [rez(1, '2000-01-01'), rez(2, '2099-06-08')];
+    const range = { start: '2000-01-01', end: '2099-06-08' };
+    expect(await data(rows, range)).toEqual([line('2000-01-01', 'past'), line('2099-06-08')]);
+    expect(await data(rows, { ...range, scope: 'upcoming' })).toEqual([line('2099-06-08')]);
+    expect(await data(rows, { ...range, scope: 'past' })).toEqual([line('2000-01-01', 'past')]);
+  });
+
+  it('counts undated reservations in one note line instead of dropping them', async () => {
+    const range = { start: '2099-06-08', end: '2099-06-14' };
+    expect(await data([rez(1), rez(2, '2099-06-08')], range)).toEqual([
+      '-- 1 with no date, not in this range',
+      line('2099-06-08'),
+    ]);
+    expect(await data([rez(1), rez(2)], { ...range, scope: 'upcoming' })).toEqual([
+      '-- 2 with no date, not in this range',
+      '-- none',
+    ]);
+  });
+
+  it('keeps undated reservations in the full view, with an empty date', async () => {
+    expect(await ids([rez(1), rez(2, '2099-06-08'), rez(3, '2099-06-20')], { start: '2099-06-08', end: '2099-06-14' })).toEqual([1, 2]);
+  });
+
+  it('with no dates, keeps the upcoming default, its scopes and no added note', async () => {
+    const rows = [rez(1), rez(2, '2000-01-01'), rez(3, '2099-06-08')];
+    expect(await data(rows, {})).toEqual([line('2099-06-08')]);
+    expect(await ids(rows, {})).toEqual([3]);
+    expect(await ids(rows, { scope: 'past' })).toEqual([1, 2]);
+    expect(await ids(rows, { scope: 'all' })).toEqual([1, 2, 3]);
+  });
+
+  it('refuses a range that ends before it starts, and a date that is not a day', async () => {
+    const reversed = await call(WEEK, { view: 'brief', start: '2099-06-14', end: '2099-06-08' });
+    expect(reversed.isError).toBe(true);
+    expect((reversed.content[0] as { text: string }).text).toMatch(/start.*after.*end/);
+    const bad = await call(WEEK, { view: 'brief', start: 'tomorrow' });
+    expect(bad.isError).toBe(true);
+    expect(request).not.toHaveBeenCalled();
   });
 });

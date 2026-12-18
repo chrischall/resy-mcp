@@ -12,9 +12,13 @@ import {
   requireConfirmationWithFallback,
   toolAnnotations,
   BRIEF_MAX,
+  briefDate,
   briefFlat,
   briefResult,
+  briefWindowParams,
   escapeBriefTitle,
+  inBriefWindow,
+  NO_DATE,
   todayIso,
 } from '@chrischall/mcp-utils';
 import type { McpServer } from '@modelcontextprotocol/server';
@@ -142,9 +146,14 @@ export function briefLine(r: ReturnType<typeof formatReservation>, today: string
  * untrusted-data envelope as `data: string[]`, minified, note first — `-- none`
  * when there is nothing. Resy answers the whole reservation list in one
  * response (no paging), so there is no `-- N of M shown` / `-- more` note.
+ * `undated` is how many reservations a date range left out for having no day;
+ * they are counted in one leading note, never dropped silently.
  */
-export function briefResponse(lines: string[]): ReturnType<typeof briefResult> {
-  return briefResult(lines, { whoWrote: 'Venue names are written by the restaurants on Resy.' });
+export function briefResponse(lines: string[], undated = 0): ReturnType<typeof briefResult> {
+  return briefResult(lines, {
+    whoWrote: 'Venue names are written by the restaurants on Resy.',
+    ...(undated > 0 ? { header: [`${undated} with no date, not in this range`] } : {}),
+  });
 }
 
 // ─── resy_book helpers ────────────────────────────────────────────────
@@ -520,35 +529,54 @@ export function registerReservationTools(
     'resy_list_reservations',
     {
       description:
-        "List the user's Resy reservations. Defaults to upcoming; pass scope=\"past\" or \"all\" to broaden. Each result includes the reservation_id that resy_cancel and resy_update_reservation take, plus occasion/special_request/cancellability.",
+        "List the user's Resy reservations. Defaults to upcoming; pass scope=\"past\" or \"all\" to broaden, or start/end for the reservations on certain days (tonight, this weekend, last month). Each result includes the reservation_id that resy_cancel and resy_update_reservation take, plus occasion/special_request/cancellability.",
       _meta: RESERVATIONS_META,
       annotations: { readOnlyHint: true, openWorldHint: true },
       inputSchema: z.object({
-        scope: z.enum(['upcoming', 'past', 'all']).optional(),
+        scope: z.enum(['upcoming', 'past', 'all']).optional().describe(
+          'Default "upcoming", or "all" when start or end is given. An explicit scope narrows the date range further.'
+        ),
+        ...briefWindowParams(),
         view: z.enum(['full', 'brief']).optional().describe(
           '"full" (default) returns each reservation as JSON; "brief" returns one line per reservation: ' +
             '<venue> <HH:MM>, party of <n> — <YYYY-MM-DDTHH:MM or "no date"> — <booked|past>, ' +
-            'inside the untrusted-data envelope as data: string[] (venue names are third-party text); "-- none" when there are none.'
+            'inside the untrusted-data envelope as data: string[] (venue names are third-party text); "-- none" when there are none. ' +
+            'With start or end, reservations that have no date are counted in one "-- " note line; "full" returns them with an empty date.'
         ),
       }),
     },
-    async ({ scope, view }) => {
-      const scopeResolved = scope ?? 'upcoming';
+    async ({ scope, start, end, view }) => {
+      if (start !== undefined && end !== undefined && start > end) {
+        throw new Error(`start (${start}) is after end (${end}); pass the earlier day as start.`);
+      }
+      const ranged = start !== undefined || end !== undefined;
+      // A range already says which days are wanted, so it is not also cut at today.
+      const scopeResolved = scope ?? (ranged ? 'all' : 'upcoming');
       const data = await client.request<ReservationsResponse>(
         'GET',
         '/3/user/reservations'
       );
       const venues = data.venues ?? {};
       const today = upcomingBoundaryYMD();
-      const filtered = (data.reservations ?? []).filter((r) => {
+      const inScope = (r: RawReservation): boolean => {
         if (scopeResolved === 'all') return true;
         const day = r.day ?? '';
         // YYYY-MM-DD strings compare lexicographically = chronologically
         return scopeResolved === 'upcoming' ? day >= today : day < today;
-      });
+      };
+      const all = data.reservations ?? [];
+      // Resy has no date filter, but it sends the whole list in one response,
+      // so filtering here misses nothing. A reservation with no day cannot be
+      // placed in or out of a range: brief counts them, full returns them.
+      const undated = (r: RawReservation): boolean => ranged && briefDate(r.day) === NO_DATE;
+      const matches = (r: RawReservation): boolean => inScope(r) && inBriefWindow(r.day, start, end);
       if (view === 'brief') {
-        return briefResponse(filtered.map((r) => briefLine(formatReservation(r, venues), today)));
+        return briefResponse(
+          all.filter(matches).map((r) => briefLine(formatReservation(r, venues), today)),
+          all.filter(undated).length
+        );
       }
+      const filtered = all.filter((r) => undated(r) || matches(r));
       return minifiedResult(filtered.map((r) => formatReservation(r, venues)));
     }
   );

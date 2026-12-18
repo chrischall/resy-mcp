@@ -6,8 +6,8 @@
  *
  * One canonical read: `resy_list_reservations` answers "what's on?" (the
  * person's upcoming tables). It carries no `subject` — a Resy session is one
- * account, so there is no listable set of subjects to publish — and no `when`,
- * because it takes no date range (only an upcoming/past scope).
+ * account, so there is no listable set of subjects to publish. It is RANGED:
+ * `when` names its `start` / `end` arguments, two inclusive venue-local days.
  */
 import { mintMeta } from '@chrischall/mcp-utils/mint';
 
@@ -18,6 +18,7 @@ export const LOOKUP_META = foodMeta('lookup');
 /** The canonical "what's on": the person's reservations. Lowercase, ≤ 8, each ≤ 40 chars. */
 export const RESERVATIONS_META = foodMeta('whats-on', {
   canonical: true,
+  when: { start: 'start', end: 'end' },
   aliases: ['reservation', 'reservations', 'dinner', 'restaurant', 'table', 'booking', 'eating out'],
 });
 /** Booking a table. */
