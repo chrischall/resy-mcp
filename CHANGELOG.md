@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/chrischall/resy-mcp/compare/v1.5.0...v1.6.0) (2026-12-18)
+
+
+### Features
+
+* **reservations:** list reservations between two dates ([#323](https://github.com/chrischall/resy-mcp/issues/323)) ([cf83de4](https://github.com/chrischall/resy-mcp/commit/cf83de45edbdb195295b91190521ece9992d16a3))
+
 ## [1.5.0](https://github.com/chrischall/resy-mcp/compare/v1.4.1...v1.5.0) (2026-12-16)
 
 
