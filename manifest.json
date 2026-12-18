@@ -137,7 +137,7 @@
     },
     {
       "name": "resy_list_reservations",
-      "description": "List upcoming/past reservations"
+      "description": "List upcoming/past reservations, optionally between two dates"
     },
     {
       "name": "resy_cancel",

@@ -18,7 +18,7 @@ Resy reservation management as an MCP server for Claude — search restaurants, 
 | `resy_find_slots` | List bookable slots at a venue |
 | `resy_get_venue` | Full venue details |
 | `resy_book` | Book a reservation (composite: find → details → book) |
-| `resy_list_reservations` | Upcoming / past reservations |
+| `resy_list_reservations` | Upcoming / past reservations, or those between two dates (`start` / `end`) |
 | `resy_cancel` | Cancel by `reservation_id` |
 | `resy_update_reservation` | Set or clear the occasion and/or special request on an upcoming reservation |
 | `resy_list_favorites` | Favorited venues |
