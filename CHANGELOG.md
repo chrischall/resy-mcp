@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.6.1](https://github.com/chrischall/resy-mcp/compare/v1.6.0...v1.6.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **deps:** bump @chrischall/mcp-utils to 3.17.1 ([#327](https://github.com/chrischall/resy-mcp/issues/327)) ([a7bc1fc](https://github.com/chrischall/resy-mcp/commit/a7bc1fc98207ae0a3d1f61274ea811b8d0a29a56))
+* **deps:** bump the MCP SDK to 2.6.0 ([#329](https://github.com/chrischall/resy-mcp/issues/329)) ([4adbb5e](https://github.com/chrischall/resy-mcp/commit/4adbb5e5b49ac3fe96d4c92697eb8ce05ed0dac1))
+
 ## [1.6.0](https://github.com/chrischall/resy-mcp/compare/v1.5.0...v1.6.0) (2026-12-18)
 
 
