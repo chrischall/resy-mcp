@@ -44,8 +44,8 @@
     "skills:check": "mcp-utils-skill-sections --check"
   },
   "dependencies": {
-    "@chrischall/mcp-utils": "^3.17.1",
-    "@fetchproxy/server": "^3.6.2",
+    "@chrischall/mcp-utils": "^3.17.2",
+    "@fetchproxy/server": "^3.10.1",
     "@modelcontextprotocol/server": "^2.6.0",
     "dotenv": "^18.0.2",
     "zod": "^4.6.5"
@@ -55,7 +55,7 @@
     "@types/node": "^26.0.0",
     "@vitest/coverage-v8": "^5.0.0",
     "esbuild": "^0.28.1",
-    "tsx": "^4.19.0",
+    "tsx": "^4.23.18",
     "typescript": "^7.0.2",
     "vitest": "^5.0.0"
   },
