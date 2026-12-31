@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.6.2](https://github.com/chrischall/resy-mcp/compare/v1.6.1...v1.6.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **deps:** bump @chrischall/mcp-utils to 3.17.2 and fetchproxy to 3.10.1 ([#333](https://github.com/chrischall/resy-mcp/issues/333)) ([d6bb7ab](https://github.com/chrischall/resy-mcp/commit/d6bb7ab977331eedf992fd34012e70ec69f57a9b))
+* **deps:** bump @fetchproxy/server from 3.9.0 to 3.10.0 in the production-dependencies group ([#331](https://github.com/chrischall/resy-mcp/issues/331)) ([3e09fa2](https://github.com/chrischall/resy-mcp/commit/3e09fa2efb3bcf7063cf15d6814bc4577acc0043))
+
 ## [1.6.1](https://github.com/chrischall/resy-mcp/compare/v1.6.0...v1.6.1) (2026-12-23)
 
 
